@@ -11,3 +11,5 @@
 /build
 /captures
 .externalNativeBuild
+.claude/settings.local.json
+.claude/*.tmp.*
