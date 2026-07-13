@@ -1,5 +1,13 @@
 apply plugin: 'com.android.application'
 
+// Pin the Java toolchain to JDK 21 so compilation uses a JDK 21 javac even when
+// Gradle itself is launched on an older JVM (e.g. Android Studio's bundled JBR).
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
 android {
     namespace 'org.simeon.unison'
     compileSdk 34
@@ -18,8 +26,8 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
     }
 }
 

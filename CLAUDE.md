@@ -36,8 +36,15 @@ prebuilt binaries, not built here. `MainActivity.copyBinary()` copies each into
 under `filesDir`.
 
 **ABIs / fsmonitor.** All binaries are now **aarch64 (`arm64-v8a`)**, which is why `minSdk` is
-21 — ARM64 devices only exist from API 21 (Android 5.0) up. `unison` is a self-built binary
-(unison 2.53.5, dynamically linked, NDK r26b). `ssh` (Dropbear `dbclient`) and
+21 — ARM64 devices only exist from API 21 (Android 5.0) up. `unison` is a **Termux** aarch64
+build (unison 2.53.5, dynamically linked against `libc`/`libm`/`libdl`; its ELF `RUNPATH`
+still points at `/data/data/com.termux/files/usr/lib`, which is how you can tell). To
+regenerate it, `pkg install unison` in Termux (or rebuild from source there). **16 KB pages:**
+this binary's LOAD segments are only 4 KB-aligned, so it is *not* compatible with 16 KB-page
+devices (Android 15+); a replacement must be relinked with
+`-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` (current Termux packages are
+already 16 KB-aligned). Verify with `readelf -lW app/src/main/res/raw/unison` — every `LOAD`
+line should show `Align 0x4000`. `ssh` (Dropbear `dbclient`) and
 `dropbearconvert` are the **statically-linked** Dropbear 2019.78 aarch64 builds from
 static-binaries.gitlab.io/dropbear — being static, they need no `/system/bin/linker64` or
 `LD_LIBRARY_PATH`. Since these binaries are exec'd directly rather than packaged as JNI libs,
