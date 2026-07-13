@@ -25,7 +25,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -184,14 +187,13 @@ public class MainActivity extends AppCompatActivity {
 
             File unisonDir = new File(requireContext().getFilesDir(), ".unison");
 
-            List<DocumentFile> profiles = new ArrayList<>();
+            List<DocumentFile> files = new ArrayList<>();
             try {
                 DocumentFile tree = DocumentFile.fromTreeUri(requireContext(), treeUri);
                 if (tree != null && tree.isDirectory()) {
                     for (DocumentFile child : tree.listFiles()) {
-                        String name = child.getName();
-                        if (child.isFile() && name != null && name.endsWith(".prf")) {
-                            profiles.add(child);
+                        if (child.isFile() && child.getName() != null) {
+                            files.add(child);
                         }
                     }
                 }
@@ -200,21 +202,28 @@ public class MainActivity extends AppCompatActivity {
                 Log.e("Unison", "Could not read profile folder " + treeUri + ": " + e.getMessage());
             }
 
-            if (profiles.isEmpty()) {
-                Log.w("Unison", "No .prf files found under " + treeUri);
+            if (files.isEmpty()) {
+                Log.w("Unison", "No files found under " + treeUri);
             }
             else {
-                // Refresh: drop previously imported profiles so removed/renamed ones don't linger.
-                File[] old = unisonDir.listFiles((d, n) -> n.endsWith(".prf"));
-                if (old != null) for (File f : old) f.delete();
-                for (DocumentFile p : profiles) {
+                // Copy every file in the folder (not just *.prf): unison's "include <name>" reads
+                // a file named exactly <name>, so extension-less includes like "common" must come
+                // along too. Remove only the files a previous pick imported — tracked in
+                // config_files — so unison's own runtime state (archives, unison.log) is untouched.
+                for (String prev : prefs().getStringSet("config_files", Collections.emptySet())) {
+                    new File(unisonDir, prev).delete();
+                }
+                Set<String> imported = new HashSet<>();
+                for (DocumentFile f : files) {
                     try {
-                        copy(p.getUri(), new File(unisonDir, p.getName()));
+                        copy(f.getUri(), new File(unisonDir, f.getName()));
+                        imported.add(f.getName());
                     }
                     catch (IOException e) {
-                        Log.e("Unison", "Could not copy " + p.getName() + ": " + e.getMessage());
+                        Log.e("Unison", "Could not copy " + f.getName() + ": " + e.getMessage());
                     }
                 }
+                prefs().edit().putStringSet("config_files", imported).apply();
             }
 
             setRunEnabled(defaultPrf().exists());
