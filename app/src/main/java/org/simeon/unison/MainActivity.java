@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 
 import androidx.appcompat.app.AppCompatActivity;
@@ -13,31 +15,25 @@ import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 
 public class MainActivity extends AppCompatActivity {
 
-    private void copyBinary(String binaryFile) {
-        String outPath = getFilesDir() + "/" + binaryFile;
-
-        if (!new File(outPath).exists()) {
-            InputStream inputStream = getResources().openRawResource(
-                    getResources().getIdentifier(binaryFile, "raw", getPackageName()));
-            try {
-                FileOutputStream outputStream = new FileOutputStream(outPath);
-                byte[] buf = new byte[inputStream.available()];
-                inputStream.read(buf);
-                outputStream.write(buf);
-                inputStream.close();
-                outputStream.close();
-
-                Runtime.getRuntime().exec(new String[]{"chmod", "500", outPath});
-            }
-            catch (IOException e) {
-                Log.e("Unison", e.getMessage());
-            }
+    // The unison/ssh/dropbearconvert executables ship as native libs (jniLibs/arm64-v8a/
+    // lib*.so) and are extracted to nativeLibraryDir, which — unlike filesDir — is allowed to
+    // be exec'd on Android 10+ (W^X). We symlink them into filesDir under their expected names
+    // so the rest of the app can keep invoking "./unison", "./dropbearconvert", and let unison
+    // find "ssh" via PATH=filesDir. Recreated each launch since nativeLibraryDir can change
+    // across app updates.
+    private void linkBinary(String libName, String linkName) {
+        File link = new File(getFilesDir(), linkName);
+        link.delete();
+        try {
+            Os.symlink(getApplicationInfo().nativeLibraryDir + "/" + libName,
+                    link.getAbsolutePath());
+        }
+        catch (ErrnoException e) {
+            Log.e("Unison", "Could not link " + linkName + ": " + e.getMessage());
         }
     }
 
@@ -63,9 +59,9 @@ public class MainActivity extends AppCompatActivity {
                 .replace(R.id.settings, new SettingsFragment())
                 .commit();
 
-        for (String binaryFile : new String[]{"unison", "ssh", "dropbearconvert"}) {
-            copyBinary(binaryFile);
-        }
+        linkBinary("libunison.so", "unison");
+        linkBinary("libssh.so", "ssh");
+        linkBinary("libdropbearconvert.so", "dropbearconvert");
 
         for (String dir : new String[]{"/.unison", "/.ssh"}) {
             File f = new File(getFilesDir(), dir);

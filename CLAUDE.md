@@ -30,10 +30,18 @@ suite yet.
 ## Architecture
 
 ### Native binaries and the runtime layout
-The executables in `app/src/main/res/raw/` — `unison`, `ssh`, `dropbearconvert` — are
-prebuilt binaries, not built here. `MainActivity.copyBinary()` copies each into
-`getFilesDir()` on first launch and `chmod 500`s it. It also creates `.unison/` and `.ssh/`
-under `filesDir`.
+The executables `unison`, `ssh`, `dropbearconvert` are prebuilt binaries, not built here. They
+ship as **native libraries** in `app/src/main/jniLibs/arm64-v8a/` — named `libunison.so`,
+`libssh.so`, `libdropbearconvert.so` — so that Android extracts them into the app's
+`nativeLibraryDir`, the one app-owned location that is allowed to be `exec`'d on Android 10+
+(see the W^X note below). `android:extractNativeLibs="true"` (+ `useLegacyPackaging` in
+`build.gradle`) forces them onto disk, and `keepDebugSymbols` stops AGP from trying to strip
+them. On launch `MainActivity.linkBinary()` symlinks each into `getFilesDir()` under its plain
+name (`unison` → `nativeLibraryDir/libunison.so`, etc.) and creates `.unison/` and `.ssh/`
+under `filesDir`. The symlinks let the rest of the app keep invoking `./unison`,
+`./dropbearconvert`, and let unison find `ssh` via `PATH=filesDir`, while the actual `exec`
+resolves to the executable file in `nativeLibraryDir`. Symlinks are recreated every launch
+because `nativeLibraryDir` can change across app updates.
 
 **ABIs / fsmonitor.** All binaries are now **aarch64 (`arm64-v8a`)**, which is why `minSdk` is
 21 — ARM64 devices only exist from API 21 (Android 5.0) up. `unison` is a **Termux** aarch64
@@ -43,37 +51,33 @@ regenerate it, `pkg install unison` in Termux (or rebuild from source there). **
 this binary's LOAD segments are only 4 KB-aligned, so it is *not* compatible with 16 KB-page
 devices (Android 15+); a replacement must be relinked with
 `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` (current Termux packages are
-already 16 KB-aligned). Verify with `readelf -lW app/src/main/res/raw/unison` — every `LOAD`
-line should show `Align 0x4000`. `ssh` (Dropbear `dbclient`) and
+already 16 KB-aligned). Verify with `readelf -lW app/src/main/jniLibs/arm64-v8a/libunison.so`
+— every `LOAD` line should show `Align 0x4000`. `ssh` (Dropbear `dbclient`) and
 `dropbearconvert` are the **statically-linked** Dropbear 2019.78 aarch64 builds from
 static-binaries.gitlab.io/dropbear — being static, they need no `/system/bin/linker64` or
-`LD_LIBRARY_PATH`. Since these binaries are exec'd directly rather than packaged as JNI libs,
-Gradle applies no ABI filtering and won't catch a mismatch; a wrong-arch binary only fails at
-runtime with an exec/format error.
+`LD_LIBRARY_PATH`. They are now packaged as jniLibs, so AGP *does* apply ABI filtering (the
+APK is `arm64-v8a`-only); a wrong-arch binary would still only fail at runtime with an
+exec/format error.
 
 There is **no `unison-fsmonitor`** binary — it was removed (no matching aarch64 build exists
 yet). Because of that, `UnisonService` no longer passes `-repeat watch` (see below); real-time
-watch mode is disabled until an aarch64 `unison-fsmonitor` is built and re-added to `raw/`,
-the `copyBinary` loop, and the unison invocation.
+watch mode is disabled until an aarch64 `unison-fsmonitor` is built and re-added to
+`jniLibs/` (as `libunison-fsmonitor.so`), the `linkBinary` calls, and the unison invocation.
 
 Everything runs via `Runtime.getRuntime().exec(...)` with a hand-built environment
 (`HOME`/`PATH`/`LD_LIBRARY_PATH` all pointing at `filesDir`) and `filesDir` as the working
 directory. This is why the binaries are invoked as `./unison`, keys live at `.ssh/dbr_key`,
 etc. — all paths are relative to `filesDir`.
 
-> **KNOWN BLOCKER — W^X: exec from `filesDir` is denied on Android 10+.** The current design
-> copies the binaries into `getFilesDir()`, `chmod 500`s them, and `exec`s `./unison`. With
-> `targetSdk 34`, on **Android 10+ (API 29+)** SELinux runs the app in the `untrusted_app`
-> domain, which has **no execute permission on `app_data_file`** — so `exec("./unison")` fails
-> with `error=13, Permission denied` before the binary ever loads. This affects `unison`,
-> `ssh`, and `dropbearconvert` alike, on essentially every current device (it only works on
-> pre-Android-10, or with `targetSdk < 29`). The ELF itself is otherwise loadable (PIE,
-> `/system/bin/linker64`, non-exec stack, only public system libs needed). **Fix:** ship the
-> executables as native libs — package them in the APK as `lib/arm64-v8a/libunison.so` (etc.)
-> and exec from `getApplicationInfo().nativeLibraryDir`, which is a read-only mount that *is*
-> allowed to execute for `targetSdk 29+` (this is how Termux runs its own binaries). This is a
-> separate problem from the 16 KB-page alignment above; both must be fixed for the app to work
-> on a modern device.
+> **W^X: why the binaries live in `nativeLibraryDir`, not `filesDir`.** On **Android 10+ (API
+> 29+)** with `targetSdk >= 29`, SELinux runs the app in the `untrusted_app` domain, which has
+> **no execute permission on `app_data_file`**. The app's earlier design (copy the binaries
+> into `getFilesDir()`, `chmod 500`, `exec("./unison")`) therefore failed with `error=13,
+> Permission denied` before the binary ever loaded. Shipping them as jniLibs and exec'ing from
+> `nativeLibraryDir` (via the `filesDir` symlinks) fixes this — verified on Android 16 / SDK 36:
+> `unison` now execs and runs. Note `exec` of a symlink *in* `filesDir` is allowed because
+> SELinux checks the resolved target's context (`nativeLibraryDir`, exec-allowed), not the
+> symlink. The 16 KB-page alignment issue above is still separate and unfixed.
 
 ### Config flow (MainActivity.SettingsFragment)
 The user points two preferences at files on external storage: `config_file` (a Unison `.prf`

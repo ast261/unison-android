@@ -29,6 +29,16 @@ android {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
+    packaging {
+        jniLibs {
+            // These "libraries" are actually the prebuilt unison/ssh/dropbearconvert
+            // executables (see jniLibs/arm64-v8a/lib*.so). useLegacyPackaging extracts them
+            // to nativeLibraryDir so they can be exec'd (the app can't exec from filesDir on
+            // Android 10+); keepDebugSymbols stops AGP from trying to strip them.
+            useLegacyPackaging = true
+            keepDebugSymbols += ['**/*.so']
+        }
+    }
 }
 
 dependencies {
