@@ -32,7 +32,10 @@ APK binaries, if any, can be found under [releases](https://github.com/simeonkr/
 
 [Unison](https://github.com/bcpierce00/unison) is written by Benjamin C. Pierce.
 
-Android binaries of the program taken from [https://github.com/vovcacik/unison-build-scripts](https://github.com/vovcacik/unison-build-scripts).
+The bundled `aarch64` Android binaries are: a self-built `unison` (2.53.5), and the
+statically-linked Dropbear 2019.78 `dbclient`/`dropbearconvert` from
+[https://static-binaries.gitlab.io/dropbear/](https://static-binaries.gitlab.io/dropbear/)
+(shipped as `ssh` and `dropbearconvert`).
 
 Icons provided by [https://icons8.com/](https://icons8.com/).
 
