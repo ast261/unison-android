@@ -102,10 +102,22 @@ permission needed):
 
 Each picked URI gets a **persistable read grant** (`takePersistableUriPermission`) and its
 URI + display name are stored in SharedPreferences (`config_uri`/`config_name`,
-`key_uri`/`key_name`), so the copies in `filesDir` are refreshed from the source on every launch
-(surviving reboots) and the summaries show the chosen folder/file names. Run buttons are only
-enabled once `.unison/default.prf` is present. `READ/WRITE_EXTERNAL_STORAGE` were removed from
-the manifest — SAF needs neither. See `sample.prf` for the expected profile format.
+`key_uri`/`key_name`; the folder's imported filenames in the `config_files` set), so the copies
+in `filesDir` are refreshed from the source on every launch (surviving reboots) and the
+summaries show the chosen folder/file names. Run buttons are only enabled once
+`.unison/default.prf` is present. See `sample.prf` for the expected profile format.
+
+**Storage access for sync roots.** SAF covers *importing* the profile/key, but unison itself
+reads/writes the sync **roots** by raw path, and a shared-storage root like
+`/storage/emulated/0/...` is not a media file — under scoped storage the app can only reach it
+with **All-files access** (`MANAGE_EXTERNAL_STORAGE`). The legacy `READ/WRITE_EXTERNAL_STORAGE`
+were removed; the manifest declares `MANAGE_EXTERNAL_STORAGE` instead. It is *not* a runtime
+dialog: `SettingsFragment.ensureAllFilesAccess()` gates the run buttons, and when
+`Environment.isExternalStorageManager()` is false it sends the user to the
+`ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` settings screen (guarded for API < 30, where
+legacy behaviour applies). Note a root inside another app's sandbox (e.g. Termux's
+`/data/data/com.termux/files/home/...`) is *never* reachable even with All-files access — the
+profile must point at real shared storage such as `/storage/emulated/0`.
 
 ### Two run modes (both are `Service`s that exec unison)
 Both exec `./unison default -batch ...` — the `default` positional arg names the profile so

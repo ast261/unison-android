@@ -6,11 +6,14 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -99,6 +102,15 @@ public class MainActivity extends AppCompatActivity {
                 registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
                     if (uri != null) importKey(uri, true);
                 });
+        // Sync roots on shared storage (e.g. /storage/emulated/0/...) aren't media files, so
+        // scoped storage only exposes them with All-files access (MANAGE_EXTERNAL_STORAGE), which
+        // is granted via a dedicated Settings screen rather than a runtime dialog.
+        private final ActivityResultLauncher<Intent> grantAllFiles =
+                registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), r -> {
+                    if (hasAllFilesAccess()) {
+                        Toast.makeText(getContext(), "All-files access granted", Toast.LENGTH_SHORT).show();
+                    }
+                });
 
         @Override
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
@@ -137,11 +149,13 @@ public class MainActivity extends AppCompatActivity {
                     pickKey.launch(new String[]{"*/*"});
                     break;
                 case "run_once":
+                    if (!ensureAllFilesAccess()) break;
                     startActivity(new Intent(getActivity(), ServiceOutputActivity.class).
                             putExtra("background", false));
                     getActivity().finish();
                     break;
                 case "run_background":
+                    if (!ensureAllFilesAccess()) break;
                     getActivity().startService(new Intent(getActivity(), UnisonService.class));
                     getActivity().finish();
                     break;
@@ -170,6 +184,35 @@ public class MainActivity extends AppCompatActivity {
 
         private File defaultPrf() {
             return new File(requireContext().getFilesDir(), ".unison/default.prf");
+        }
+
+        // Whether unison can read/write arbitrary shared-storage roots. Below Android 11 there is
+        // no MANAGE_EXTERNAL_STORAGE; legacy storage behaviour applies, so treat it as available.
+        private boolean hasAllFilesAccess() {
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                    || Environment.isExternalStorageManager();
+        }
+
+        // Returns true if a sync may start now; otherwise sends the user to grant All-files access
+        // and returns false so the caller aborts.
+        private boolean ensureAllFilesAccess() {
+            if (hasAllFilesAccess()) return true;
+            Toast.makeText(getContext(),
+                    "Grant All-files access so unison can reach your sync folder",
+                    Toast.LENGTH_LONG).show();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + requireContext().getPackageName()));
+                try {
+                    grantAllFiles.launch(intent);
+                }
+                catch (Exception e) {
+                    // Some devices only offer the global list, not the per-app screen.
+                    grantAllFiles.launch(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                }
+            }
+            return false;
         }
 
         void setRunEnabled(boolean enabled) {
