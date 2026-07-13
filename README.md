@@ -1,6 +1,6 @@
 # Unison Android App
 
-This app brings the [Unison](https://github.com/bcpierce00/unison) file-synchronization utility to Android. It can run Unison either on demand or as a background process (`-repeat watch`) that is simple to manage.
+This app brings the [Unison](https://github.com/bcpierce00/unison) file-synchronization utility to Android. It can run Unison either on demand or as a background process that is simple to manage.
 
 ## Screenshots
 

@@ -22,11 +22,6 @@ public class MainActivity extends AppCompatActivity {
     private void copyBinary(String binaryFile) {
         String outPath = getFilesDir() + "/" + binaryFile;
 
-        if (binaryFile.equals("unison_fsmonitor")) {
-            // hyphens are not allowed in resource files
-            outPath = getFilesDir() + "/unison-fsmonitor";
-        }
-
         if (!new File(outPath).exists()) {
             InputStream inputStream = getResources().openRawResource(
                     getResources().getIdentifier(binaryFile, "raw", getPackageName()));
@@ -68,7 +63,7 @@ public class MainActivity extends AppCompatActivity {
                 .replace(R.id.settings, new SettingsFragment())
                 .commit();
 
-        for (String binaryFile : new String[]{"unison", "unison_fsmonitor", "ssh", "dropbearconvert"}) {
+        for (String binaryFile : new String[]{"unison", "ssh", "dropbearconvert"}) {
             copyBinary(binaryFile);
         }
 
