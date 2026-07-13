@@ -80,18 +80,34 @@ etc. — all paths are relative to `filesDir`.
 > symlink. The 16 KB-page alignment issue above is still separate and unfixed.
 
 ### Config flow (MainActivity.SettingsFragment)
-The user points two preferences at files on external storage: `config_file` (a Unison `.prf`
-profile) and `key_file` (an OpenSSH private key). On `onSharedPreferenceChanged`:
-- the profile is `cp`'d to `filesDir/.unison/default.prf`;
-- the key is converted from OpenSSH to Dropbear format via `./dropbearconvert` into
-  `.ssh/dbr_key` (the bundled `ssh` is Dropbear's `dbclient`, not OpenSSH).
+The user picks two files — `config_file` (a Unison `.prf` profile) and `key_file` (an OpenSSH
+private key) — through the **Storage Access Framework** (`ACTION_OPEN_DOCUMENT`), *not* by
+typing a path. Scoped storage on Android 10+ blocks the old approach (a text-path
+`EditTextPreference` read via `cp`/raw `File`) — arbitrary `/sdcard` paths aren't readable and
+the app never held the runtime storage permission — so a plain-path field silently left the
+run buttons disabled. The two prefs are now plain `Preference` items that launch a picker; the
+returned `content://` URI is read via `ContentResolver` (no storage permission needed):
+- the profile document is streamed straight into `filesDir/.unison/default.prf`;
+- the key document is streamed to a temp file, converted OpenSSH → Dropbear via
+  `./dropbearconvert` into `.ssh/dbr_key.new`, then swapped over `.ssh/dbr_key` only on success
+  (the bundled `ssh` is Dropbear's `dbclient`, not OpenSSH — `dropbearconvert` needs a real file
+  path, hence the temp copy).
 
-Run buttons are only enabled once a valid profile is present. See `sample.prf` for the
-expected profile format.
+Each picked URI gets a **persistable read grant** (`takePersistableUriPermission`) and its
+URI + display name are stored in SharedPreferences (`config_uri`/`config_name`,
+`key_uri`/`key_name`), so the copies in `filesDir` are refreshed from the source on every
+launch (surviving reboots) and the summaries show the chosen filenames. Run buttons are only
+enabled once `.unison/default.prf` is present. `READ/WRITE_EXTERNAL_STORAGE` were removed from
+the manifest — SAF needs neither. See `sample.prf` for the expected profile format.
 
 ### Two run modes (both are `Service`s that exec unison)
-- **`SingleRunService`** — one-shot sync. Runs `unison -batch ...` once, streams output, then
-  `stopSelf()`. Bound by `ServiceOutputActivity` (launched with `background=false`).
+Both exec `./unison default -batch ...` — the `default` positional arg names the profile so
+unison loads `.unison/default.prf`. This is **required**: older unison auto-loaded `default.prf`
+when invoked with no profile name, but the current Termux unison (2.53.5) only does so with *no
+arguments at all*; passing option flags (`-batch`, `-sshargs`, …) without a profile name made it
+print `Usage: unison [options]` and exit. Keep the profile name in both invocation arrays.
+- **`SingleRunService`** — one-shot sync. Runs `unison default -batch ...` once, streams output,
+  then `stopSelf()`. Bound by `ServiceOutputActivity` (launched with `background=false`).
 - **`UnisonService`** — persistent background sync. Runs as a `startForeground` service with a
   status notification, and is `START_STICKY`. Supports pause/resume (SIGSTOP/SIGCONT via
   `kill`), and auto-reconnect on lost connection. It used to add `-repeat watch`, but that was

@@ -184,7 +184,7 @@ public class UnisonService extends Service {
             binder.broadcastStatus();
 
             proc = Runtime.getRuntime().exec(
-                    new String[]{"./unison", "-batch", "-sshargs", "-y -i .ssh/dbr_key",
+                    new String[]{"./unison", "default", "-batch", "-sshargs", "-y -i .ssh/dbr_key",
                             "-perms", "0", "-dontchmod",},
                     new String[]{"HOME=" + getFilesDir(), "PATH=" + getFilesDir(), "LD_LIBRARY_PATH=" + getFilesDir() + "/lib"},
                     getFilesDir());

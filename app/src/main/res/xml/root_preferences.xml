@@ -18,15 +18,13 @@
 
     <PreferenceCategory app:title="Configuration">
 
-        <EditTextPreference
+        <Preference
             app:key="config_file"
-            app:title="Preferences file"
-            app:useSimpleSummaryProvider="true" />
+            app:title="Preferences file" />
 
-        <EditTextPreference
+        <Preference
             app:key="key_file"
-            app:title="ssh key file"
-            app:useSimpleSummaryProvider="true" />
+            app:title="ssh key file" />
 
     </PreferenceCategory>
 

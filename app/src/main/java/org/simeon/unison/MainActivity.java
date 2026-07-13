@@ -2,20 +2,25 @@ package org.simeon.unison;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
+import android.provider.OpenableColumns;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.preference.EditTextPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -71,32 +76,44 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    public static class SettingsFragment extends PreferenceFragmentCompat implements SharedPreferences.OnSharedPreferenceChangeListener {
+    public static class SettingsFragment extends PreferenceFragmentCompat {
+
+        // Scoped storage (Android 10+) forbids reading arbitrary /sdcard paths, so the profile
+        // and key are chosen through the Storage Access Framework. The picked document URIs are
+        // read via ContentResolver — no storage permission needed — and remembered so we can
+        // re-import on later launches.
+        private final ActivityResultLauncher<String[]> pickConfig =
+                registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+                    if (uri != null) importConfig(uri, true);
+                });
+        private final ActivityResultLauncher<String[]> pickKey =
+                registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+                    if (uri != null) importKey(uri, true);
+                });
 
         @Override
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
             setPreferencesFromResource(R.xml.root_preferences, rootKey);
 
-            EditTextPreference configPref = getPreferenceManager().findPreference("config_file");
-            EditTextPreference keyPref = getPreferenceManager().findPreference("key_file");
-            if (configPref.getText() == null) {
-                configPref.setText(Environment.getExternalStorageDirectory() + "/.unison/default.prf");
-            }
-            if (keyPref.getText() == null) {
-                keyPref.setText(Environment.getExternalStorageDirectory() + "/.unison/id_rsa");
-            }
+            // Refresh the copies in filesDir from the previously picked documents so edits to
+            // the source files are picked up. Failures here keep the last good copy in place.
+            String configUri = prefs().getString("config_uri", null);
+            if (configUri != null) importConfig(Uri.parse(configUri), false);
+            String keyUri = prefs().getString("key_uri", null);
+            if (keyUri != null) importKey(Uri.parse(keyUri), false);
 
-            getPreferenceManager().getSharedPreferences().registerOnSharedPreferenceChangeListener(this);
-            onSharedPreferenceChanged(getPreferenceManager().getSharedPreferences(), "config_file");
-            onSharedPreferenceChanged(getPreferenceManager().getSharedPreferences(), "key_file");
+            updateSummaries();
+            setRunEnabled(defaultPrf().exists());
         }
 
         @Override
         public boolean onPreferenceTreeClick(Preference preference) {
             switch (preference.getKey()) {
                 case "config_file":
+                    pickConfig.launch(new String[]{"*/*"});
                     break;
                 case "key_file":
+                    pickKey.launch(new String[]{"*/*"});
                     break;
                 case "run_once":
                     startActivity(new Intent(getActivity(), ServiceOutputActivity.class).
@@ -126,72 +143,117 @@ public class MainActivity extends AppCompatActivity {
             return true;
         }
 
+        private SharedPreferences prefs() {
+            return getPreferenceManager().getSharedPreferences();
+        }
+
+        private File defaultPrf() {
+            return new File(requireContext().getFilesDir(), ".unison/default.prf");
+        }
+
         void setRunEnabled(boolean enabled) {
-            getPreferenceManager().findPreference("run_once").setEnabled(enabled);
-            getPreferenceManager().findPreference("run_background").setEnabled(enabled);
-            getPreferenceManager().findPreference("start_boot").setEnabled(enabled);
+            findPreference("run_once").setEnabled(enabled);
+            findPreference("run_background").setEnabled(enabled);
+            findPreference("start_boot").setEnabled(enabled);
         }
 
-        void deletePath(String filePath) {
-            new File((filePath)).delete();
+        // Copies the picked Unison profile into .unison/default.prf. A fresh pick (persist=true)
+        // that fails clears the profile and disables the run buttons; a launch-time refresh that
+        // fails leaves the previous copy untouched.
+        private void importConfig(Uri uri, boolean persist) {
+            if (persist) persistPick(uri, "config_uri", "config_name");
+            File dest = defaultPrf();
+            try {
+                copy(uri, dest);
+            }
+            catch (Exception e) {
+                Log.e("Unison", "Could not import profile: " + e.getMessage());
+                if (persist) dest.delete();
+            }
+            setRunEnabled(dest.exists());
+            updateSummaries();
         }
 
-        @Override
-        public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String s) {
-            switch (s) {
-                case "config_file":
-                    EditTextPreference configPref = getPreferenceManager().findPreference("config_file");
-                    String configPath = configPref.getText();
-                    String configDestPath = getActivity().getFilesDir() + "/.unison/default.prf";
+        // Imports the picked OpenSSH key. dropbearconvert only reads real file paths, so stream
+        // the document to a temp file, convert into a scratch file, and swap it over .ssh/dbr_key
+        // only on success so a failed re-import can't destroy a working key.
+        private void importKey(Uri uri, boolean persist) {
+            if (persist) persistPick(uri, "key_uri", "key_name");
+            File filesDir = requireContext().getFilesDir();
+            File tmpIn = new File(filesDir, ".ssh/openssh_import");
+            File tmpOut = new File(filesDir, ".ssh/dbr_key.new");
+            File dest = new File(filesDir, ".ssh/dbr_key");
+            try {
+                copy(uri, tmpIn);
+                tmpOut.delete();
+                Process proc = Runtime.getRuntime().exec(
+                        new String[]{"./dropbearconvert", "openssh", "dropbear",
+                                ".ssh/openssh_import", ".ssh/dbr_key.new"},
+                        null, filesDir);
+                proc.waitFor();
+                if (proc.exitValue() == 0 && tmpOut.exists()) {
+                    dest.delete();
+                    tmpOut.renameTo(dest);
+                }
+                else {
+                    Log.e("Unison", "dropbearconvert failed (exit " + proc.exitValue() + ")");
+                    tmpOut.delete();
+                }
+            }
+            catch (Exception e) {
+                Log.e("Unison", "Could not import key: " + e.getMessage());
+                tmpOut.delete();
+            }
+            finally {
+                tmpIn.delete();
+            }
+            updateSummaries();
+        }
 
-                    if (new File(configPath).exists()) {
-                        try {
-                            Runtime.getRuntime().exec(
-                                    new String[]{"cp", "-f", configPath, configDestPath});
-                            setRunEnabled(true);
-                        }
-                        catch (IOException e) {
-                            setRunEnabled(false);
-                            deletePath(configDestPath);
-                            Log.e("Unison", e.getMessage());
-                        }
-                    }
-                    else {
-                        setRunEnabled(false);
-                        deletePath(configDestPath);
-                    }
-                    break;
-                case "key_file":
-                    EditTextPreference keyPref = getPreferenceManager().findPreference("key_file");
-                    String keyPath = keyPref.getText();
-                    String keyDestPath = getActivity().getFilesDir() + "/.ssh/dbr_key";
+        // Remember a freshly picked document: take a persistable read grant so it survives
+        // reboots, and store its URI and display name for summaries and launch-time refresh.
+        private void persistPick(Uri uri, String uriKey, String nameKey) {
+            try {
+                requireContext().getContentResolver().takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            catch (SecurityException e) {
+                Log.e("Unison", "Could not persist access to " + uri + ": " + e.getMessage());
+            }
+            prefs().edit()
+                    .putString(uriKey, uri.toString())
+                    .putString(nameKey, queryName(uri))
+                    .apply();
+        }
 
-                    if (new File(keyPath).exists()) {
-                        try {
-                            new File(keyDestPath).delete();
-                            Process proc = Runtime.getRuntime().exec(
-                                    new String[]{"./dropbearconvert", "openssh", "dropbear", keyPath, keyDestPath},
-                                    null, getActivity().getFilesDir());
-                            proc.waitFor();
-                            if (proc.exitValue() != 0) {
-                                //setRunEnabled(false);
-                                deletePath(keyDestPath);
-                            }
-                        }
-                        catch (IOException e) {
-                            setRunEnabled(false);
-                            Log.e("Unison", e.getMessage());
-                        }
-                        catch (InterruptedException e) {
-                            setRunEnabled(false);
-                            Log.e("Unison", e.getMessage());
-                        }
-                    }
-                    else {
-                        //setRunEnabled(false);
-                        deletePath(keyDestPath);
-                    }
-                    break;
+        private void updateSummaries() {
+            String configName = prefs().getString("config_name", null);
+            String keyName = prefs().getString("key_name", null);
+            findPreference("config_file").setSummary(
+                    configName != null ? configName : "Tap to choose a Unison .prf profile");
+            findPreference("key_file").setSummary(
+                    keyName != null ? keyName : "Tap to choose an OpenSSH private key");
+        }
+
+        private String queryName(Uri uri) {
+            try (Cursor c = requireContext().getContentResolver()
+                    .query(uri, null, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (i >= 0) return c.getString(i);
+                }
+            }
+            catch (Exception ignored) {}
+            return uri.getLastPathSegment();
+        }
+
+        private void copy(Uri src, File dest) throws IOException {
+            try (InputStream in = requireContext().getContentResolver().openInputStream(src);
+                 OutputStream out = new FileOutputStream(dest)) {
+                if (in == null) throw new IOException("Cannot open " + src);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             }
         }
     }
