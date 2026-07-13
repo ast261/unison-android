@@ -61,6 +61,20 @@ Everything runs via `Runtime.getRuntime().exec(...)` with a hand-built environme
 directory. This is why the binaries are invoked as `./unison`, keys live at `.ssh/dbr_key`,
 etc. — all paths are relative to `filesDir`.
 
+> **KNOWN BLOCKER — W^X: exec from `filesDir` is denied on Android 10+.** The current design
+> copies the binaries into `getFilesDir()`, `chmod 500`s them, and `exec`s `./unison`. With
+> `targetSdk 34`, on **Android 10+ (API 29+)** SELinux runs the app in the `untrusted_app`
+> domain, which has **no execute permission on `app_data_file`** — so `exec("./unison")` fails
+> with `error=13, Permission denied` before the binary ever loads. This affects `unison`,
+> `ssh`, and `dropbearconvert` alike, on essentially every current device (it only works on
+> pre-Android-10, or with `targetSdk < 29`). The ELF itself is otherwise loadable (PIE,
+> `/system/bin/linker64`, non-exec stack, only public system libs needed). **Fix:** ship the
+> executables as native libs — package them in the APK as `lib/arm64-v8a/libunison.so` (etc.)
+> and exec from `getApplicationInfo().nativeLibraryDir`, which is a read-only mount that *is*
+> allowed to execute for `targetSdk 29+` (this is how Termux runs its own binaries). This is a
+> separate problem from the 16 KB-page alignment above; both must be fixed for the app to work
+> on a modern device.
+
 ### Config flow (MainActivity.SettingsFragment)
 The user points two preferences at files on external storage: `config_file` (a Unison `.prf`
 profile) and `key_file` (an OpenSSH private key). On `onSharedPreferenceChanged`:
