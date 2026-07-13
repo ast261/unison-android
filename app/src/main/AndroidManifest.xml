@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:allowBackup="true"
@@ -42,11 +44,13 @@
         <service
             android:name=".UnisonService"
             android:enabled="true"
+            android:foregroundServiceType="dataSync"
             android:exported="true" />
 
         <service
             android:name=".SingleRunService"
             android:enabled="true"
+            android:foregroundServiceType="dataSync"
             android:exported="true" />
 
         <receiver android:name=".BootCompletedReceiver"  android:exported="true">

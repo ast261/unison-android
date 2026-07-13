@@ -5,6 +5,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -36,7 +37,10 @@ public class SingleRunService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         NotificationManager notifyManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        Notification.Builder notifyBuilder = new Notification.Builder(this);
+        Util.ensureNotificationChannel(this);
+        Notification.Builder notifyBuilder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? new Notification.Builder(this, Util.NOTIFY_CHANNEL_ID)
+                : new Notification.Builder(this);
         notifyBuilder.setContentTitle("Unison")
                 .setSmallIcon(R.drawable.wait)
                 .setContentText("Unison is running")

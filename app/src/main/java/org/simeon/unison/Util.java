@@ -19,15 +19,33 @@
 package org.simeon.unison;
 
 import android.app.ActivityManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
+import android.os.Build;
 
 import java.lang.reflect.Field;
 
 import static android.content.Context.ACTIVITY_SERVICE;
 
 public final class Util {
+
+    // Shared notification channel for the foreground sync services. Android 8+ (API 26)
+    // rejects foreground-service notifications that have no channel ("Bad notification for
+    // startForeground"), so both services must post through this channel.
+    public static final String NOTIFY_CHANNEL_ID = "unison_sync";
+
+    public static void ensureNotificationChannel(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
+            return;
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm.getNotificationChannel(NOTIFY_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(new NotificationChannel(
+                    NOTIFY_CHANNEL_ID, "Unison sync", NotificationManager.IMPORTANCE_LOW));
+        }
+    }
 
     public static boolean isServiceRunning(Context context, Class<?> cls) {
         ActivityManager am = (ActivityManager) context.getSystemService(ACTIVITY_SERVICE);

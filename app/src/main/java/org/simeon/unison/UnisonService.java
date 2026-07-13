@@ -11,6 +11,7 @@ import android.content.IntentFilter;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -156,7 +157,10 @@ public class UnisonService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         notifyManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        notifyBuilder = new Notification.Builder(this);
+        Util.ensureNotificationChannel(this);
+        notifyBuilder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? new Notification.Builder(this, Util.NOTIFY_CHANNEL_ID)
+                : new Notification.Builder(this);
         notifyBuilder.setContentTitle("Unison")
                 .setSmallIcon(R.drawable.wait)
                 .setContentText("Starting...")
