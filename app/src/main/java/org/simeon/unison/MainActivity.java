@@ -4,7 +4,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -13,6 +15,7 @@ import android.util.Log;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.documentfile.provider.DocumentFile;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 
@@ -21,6 +24,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -79,11 +84,12 @@ public class MainActivity extends AppCompatActivity {
     public static class SettingsFragment extends PreferenceFragmentCompat {
 
         // Scoped storage (Android 10+) forbids reading arbitrary /sdcard paths, so the profile
-        // and key are chosen through the Storage Access Framework. The picked document URIs are
-        // read via ContentResolver — no storage permission needed — and remembered so we can
-        // re-import on later launches.
-        private final ActivityResultLauncher<String[]> pickConfig =
-                registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+        // and key are chosen through the Storage Access Framework. The picked URIs are read via
+        // ContentResolver — no storage permission needed — and remembered so we can re-import on
+        // later launches. The profile picker selects the .unison *folder* (not a single file) so
+        // profiles pulled in via "include" directives are copied along with default.prf.
+        private final ActivityResultLauncher<Uri> pickConfig =
+                registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), uri -> {
                     if (uri != null) importConfig(uri, true);
                 });
         private final ActivityResultLauncher<String[]> pickKey =
@@ -98,7 +104,19 @@ public class MainActivity extends AppCompatActivity {
             // Refresh the copies in filesDir from the previously picked documents so edits to
             // the source files are picked up. Failures here keep the last good copy in place.
             String configUri = prefs().getString("config_uri", null);
-            if (configUri != null) importConfig(Uri.parse(configUri), false);
+            if (configUri != null) {
+                Uri uri = Uri.parse(configUri);
+                boolean isTree = Build.VERSION.SDK_INT < Build.VERSION_CODES.N
+                        || DocumentsContract.isTreeUri(uri);
+                if (isTree) {
+                    importConfig(uri, false);
+                }
+                else {
+                    // Stale single-file URI from an older build (profile was a file, not a
+                    // folder); drop it so the user re-picks a folder instead of crashing.
+                    prefs().edit().remove("config_uri").remove("config_name").apply();
+                }
+            }
             String keyUri = prefs().getString("key_uri", null);
             if (keyUri != null) importKey(Uri.parse(keyUri), false);
 
@@ -110,7 +128,7 @@ public class MainActivity extends AppCompatActivity {
         public boolean onPreferenceTreeClick(Preference preference) {
             switch (preference.getKey()) {
                 case "config_file":
-                    pickConfig.launch(new String[]{"*/*"});
+                    pickConfig.launch(null);
                     break;
                 case "key_file":
                     pickKey.launch(new String[]{"*/*"});
@@ -157,20 +175,49 @@ public class MainActivity extends AppCompatActivity {
             findPreference("start_boot").setEnabled(enabled);
         }
 
-        // Copies the picked Unison profile into .unison/default.prf. A fresh pick (persist=true)
-        // that fails clears the profile and disables the run buttons; a launch-time refresh that
-        // fails leaves the previous copy untouched.
-        private void importConfig(Uri uri, boolean persist) {
-            if (persist) persistPick(uri, "config_uri", "config_name");
-            File dest = defaultPrf();
+        // Copies every *.prf from the picked folder into .unison/ (preserving names), so a
+        // default.prf that pulls in others via "include" gets those too. If the folder can't be
+        // read (grant lost on a launch-time refresh) or holds no profiles, the previous copies
+        // are left in place. Run buttons enable only once .unison/default.prf is present.
+        private void importConfig(Uri treeUri, boolean persist) {
+            if (persist) persistTree(treeUri);
+
+            File unisonDir = new File(requireContext().getFilesDir(), ".unison");
+
+            List<DocumentFile> profiles = new ArrayList<>();
             try {
-                copy(uri, dest);
+                DocumentFile tree = DocumentFile.fromTreeUri(requireContext(), treeUri);
+                if (tree != null && tree.isDirectory()) {
+                    for (DocumentFile child : tree.listFiles()) {
+                        String name = child.getName();
+                        if (child.isFile() && name != null && name.endsWith(".prf")) {
+                            profiles.add(child);
+                        }
+                    }
+                }
             }
             catch (Exception e) {
-                Log.e("Unison", "Could not import profile: " + e.getMessage());
-                if (persist) dest.delete();
+                Log.e("Unison", "Could not read profile folder " + treeUri + ": " + e.getMessage());
             }
-            setRunEnabled(dest.exists());
+
+            if (profiles.isEmpty()) {
+                Log.w("Unison", "No .prf files found under " + treeUri);
+            }
+            else {
+                // Refresh: drop previously imported profiles so removed/renamed ones don't linger.
+                File[] old = unisonDir.listFiles((d, n) -> n.endsWith(".prf"));
+                if (old != null) for (File f : old) f.delete();
+                for (DocumentFile p : profiles) {
+                    try {
+                        copy(p.getUri(), new File(unisonDir, p.getName()));
+                    }
+                    catch (IOException e) {
+                        Log.e("Unison", "Could not copy " + p.getName() + ": " + e.getMessage());
+                    }
+                }
+            }
+
+            setRunEnabled(defaultPrf().exists());
             updateSummaries();
         }
 
@@ -210,6 +257,25 @@ public class MainActivity extends AppCompatActivity {
             updateSummaries();
         }
 
+        // Remember a freshly picked folder: take a persistable read grant so it survives reboots,
+        // and store the tree URI and folder name for the summary and launch-time refresh.
+        private void persistTree(Uri treeUri) {
+            try {
+                requireContext().getContentResolver().takePersistableUriPermission(
+                        treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            catch (SecurityException e) {
+                Log.e("Unison", "Could not persist access to " + treeUri + ": " + e.getMessage());
+            }
+            DocumentFile tree = DocumentFile.fromTreeUri(requireContext(), treeUri);
+            String name = (tree != null && tree.getName() != null)
+                    ? tree.getName() : treeUri.getLastPathSegment();
+            prefs().edit()
+                    .putString("config_uri", treeUri.toString())
+                    .putString("config_name", name)
+                    .apply();
+        }
+
         // Remember a freshly picked document: take a persistable read grant so it survives
         // reboots, and store its URI and display name for summaries and launch-time refresh.
         private void persistPick(Uri uri, String uriKey, String nameKey) {
@@ -230,7 +296,7 @@ public class MainActivity extends AppCompatActivity {
             String configName = prefs().getString("config_name", null);
             String keyName = prefs().getString("key_name", null);
             findPreference("config_file").setSummary(
-                    configName != null ? configName : "Tap to choose a Unison .prf profile");
+                    configName != null ? configName : "Tap to choose the folder holding default.prf");
             findPreference("key_file").setSummary(
                     keyName != null ? keyName : "Tap to choose an OpenSSH private key");
         }

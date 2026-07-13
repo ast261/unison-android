@@ -20,6 +20,7 @@ import androidx.preference.PreferenceManager;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.Writer;
 import java.lang.Runtime;
 import java.lang.Thread;
 import java.text.DateFormat;
@@ -190,12 +191,20 @@ public class UnisonService extends Service {
                     getFilesDir());
 
             BufferedReader errRead = new BufferedReader(new InputStreamReader(proc.getErrorStream()));
-            String line;
-            while ((line = errRead.readLine()) != null) {
-                processEvent(line);
-                binder.broadcastUpdate(line + '\n');
+            Writer logWrite = Util.openLog(this);
+            try {
+                String line;
+                while ((line = errRead.readLine()) != null) {
+                    logWrite.write(line + '\n');
+                    logWrite.flush();
+                    processEvent(line);
+                    binder.broadcastUpdate(line + '\n');
+                }
             }
-            errRead.close();
+            finally {
+                logWrite.close();
+                errRead.close();
+            }
         }
         catch (IOException e) {
             Log.e("Unison", e.getMessage());

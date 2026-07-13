@@ -13,6 +13,7 @@ import android.util.Log;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.Writer;
 
 public class SingleRunService extends Service {
 
@@ -67,14 +68,22 @@ public class SingleRunService extends Service {
                     new String[]{"HOME=" + getFilesDir(), "PATH=" + getFilesDir(), "LD_LIBRARY_PATH=" + getFilesDir() + "/lib"},
                     getFilesDir());
             BufferedReader errRead = new BufferedReader(new InputStreamReader(proc.getErrorStream()));
-            String line;
-            while ((line = errRead.readLine()) != null) {
-                binder.broadcastUpdate(line + '\n');
-                if (line.contains("Failed loading keyfile")) {
-                    break;
+            Writer logWrite = Util.openLog(this);
+            try {
+                String line;
+                while ((line = errRead.readLine()) != null) {
+                    logWrite.write(line + '\n');
+                    logWrite.flush();
+                    binder.broadcastUpdate(line + '\n');
+                    if (line.contains("Failed loading keyfile")) {
+                        break;
+                    }
                 }
             }
-            errRead.close();
+            finally {
+                logWrite.close();
+                errRead.close();
+            }
         }
         catch (IOException e) {
             Log.e("Unison", e.getMessage());

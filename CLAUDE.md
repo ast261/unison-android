@@ -80,23 +80,30 @@ etc. — all paths are relative to `filesDir`.
 > symlink. The 16 KB-page alignment issue above is still separate and unfixed.
 
 ### Config flow (MainActivity.SettingsFragment)
-The user picks two files — `config_file` (a Unison `.prf` profile) and `key_file` (an OpenSSH
-private key) — through the **Storage Access Framework** (`ACTION_OPEN_DOCUMENT`), *not* by
-typing a path. Scoped storage on Android 10+ blocks the old approach (a text-path
-`EditTextPreference` read via `cp`/raw `File`) — arbitrary `/sdcard` paths aren't readable and
-the app never held the runtime storage permission — so a plain-path field silently left the
-run buttons disabled. The two prefs are now plain `Preference` items that launch a picker; the
-returned `content://` URI is read via `ContentResolver` (no storage permission needed):
-- the profile document is streamed straight into `filesDir/.unison/default.prf`;
-- the key document is streamed to a temp file, converted OpenSSH → Dropbear via
-  `./dropbearconvert` into `.ssh/dbr_key.new`, then swapped over `.ssh/dbr_key` only on success
-  (the bundled `ssh` is Dropbear's `dbclient`, not OpenSSH — `dropbearconvert` needs a real file
-  path, hence the temp copy).
+The user configures two things — `config_file` (the Unison profile *folder*) and `key_file` (an
+OpenSSH private key) — through the **Storage Access Framework**, *not* by typing a path. Scoped
+storage on Android 10+ blocks the old approach (a text-path `EditTextPreference` read via
+`cp`/raw `File`) — arbitrary `/sdcard` paths aren't readable and the app never held the runtime
+storage permission — so a plain-path field silently left the run buttons disabled. Both prefs
+are now plain `Preference` items that launch a picker and read via `ContentResolver` (no storage
+permission needed):
+- **Profile** — picked with `ACTION_OPEN_DOCUMENT_TREE` (a *folder*, not a single file). Every
+  `*.prf` in the chosen folder is enumerated with `DocumentFile` and copied into
+  `filesDir/.unison/` under its own name. Picking the folder (rather than one file) is what makes
+  profiles pulled in via unison `include <name>` directives work — `default.prf` plus the
+  `common.prf` etc. it includes all land in `.unison/`. Existing `.unison/*.prf` are cleared
+  before a successful copy so renamed/removed profiles don't linger; an unreadable folder (grant
+  lost) leaves the previous copies in place.
+- **Key** — picked with `ACTION_OPEN_DOCUMENT` (single file), streamed to a temp file, converted
+  OpenSSH → Dropbear via `./dropbearconvert` into `.ssh/dbr_key.new`, then swapped over
+  `.ssh/dbr_key` only on success (the bundled `ssh` is Dropbear's `dbclient`, not OpenSSH —
+  `dropbearconvert` needs a real file path, hence the temp copy). Irrelevant for `socket://`
+  roots, which use no ssh.
 
 Each picked URI gets a **persistable read grant** (`takePersistableUriPermission`) and its
 URI + display name are stored in SharedPreferences (`config_uri`/`config_name`,
-`key_uri`/`key_name`), so the copies in `filesDir` are refreshed from the source on every
-launch (surviving reboots) and the summaries show the chosen filenames. Run buttons are only
+`key_uri`/`key_name`), so the copies in `filesDir` are refreshed from the source on every launch
+(surviving reboots) and the summaries show the chosen folder/file names. Run buttons are only
 enabled once `.unison/default.prf` is present. `READ/WRITE_EXTERNAL_STORAGE` were removed from
 the manifest — SAF needs neither. See `sample.prf` for the expected profile format.
 

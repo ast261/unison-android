@@ -26,7 +26,13 @@ import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Build;
 
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.Writer;
 import java.lang.reflect.Field;
+import java.util.Date;
 
 import static android.content.Context.ACTIVITY_SERVICE;
 
@@ -80,6 +86,18 @@ public final class Util {
         catch (IllegalAccessException e) {
             return 0;
         }
+    }
+
+    // Opens filesDir/unison.log (the file the "View log file" screen reads) for appending
+    // unison's stderr output, writing a timestamped run header first. The file is truncated
+    // when it grows past a cap so it can't grow without bound across background reconnects.
+    static Writer openLog(Context context) throws IOException {
+        File log = new File(context.getFilesDir(), "unison.log");
+        boolean append = log.length() < 512 * 1024;
+        Writer writer = new BufferedWriter(new FileWriter(log, append));
+        writer.write("---- unison started " + new Date() + " ----\n");
+        writer.flush();
+        return writer;
     }
 
 }
