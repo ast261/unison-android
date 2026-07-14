@@ -63,7 +63,7 @@ public class SingleRunService extends Service {
     private void startProcess() {
         try {
             proc = Runtime.getRuntime().exec(
-                    new String[]{"./unison", "default", "-batch", "-sshargs", "-y -i .ssh/dbr_key",
+                    new String[]{"./unison", "default", "-batch", "-ignorelocks", "-sshargs", "-y -i .ssh/dbr_key",
                                  "-perms", "0", "-dontchmod"},
                     new String[]{"HOME=" + getFilesDir(), "PATH=" + getFilesDir(), "LD_LIBRARY_PATH=" + getFilesDir() + "/lib"},
                     getFilesDir());
@@ -72,6 +72,7 @@ public class SingleRunService extends Service {
             try {
                 String line;
                 while ((line = errRead.readLine()) != null) {
+                    Log.i("Unison", line);
                     logWrite.write(line + '\n');
                     logWrite.flush();
                     binder.broadcastUpdate(line + '\n');
