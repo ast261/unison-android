@@ -107,17 +107,39 @@ in `filesDir` are refreshed from the source on every launch (surviving reboots) 
 summaries show the chosen folder/file names. Run buttons are only enabled once
 `.unison/default.prf` is present. See `sample.prf` for the expected profile format.
 
-**Storage access for sync roots.** SAF covers *importing* the profile/key, but unison itself
-reads/writes the sync **roots** by raw path, and a shared-storage root like
-`/storage/emulated/0/...` is not a media file — under scoped storage the app can only reach it
-with **All-files access** (`MANAGE_EXTERNAL_STORAGE`). The legacy `READ/WRITE_EXTERNAL_STORAGE`
-were removed; the manifest declares `MANAGE_EXTERNAL_STORAGE` instead. It is *not* a runtime
-dialog: `SettingsFragment.ensureAllFilesAccess()` gates the run buttons, and when
-`Environment.isExternalStorageManager()` is false it sends the user to the
-`ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` settings screen (guarded for API < 30, where
-legacy behaviour applies). Note a root inside another app's sandbox (e.g. Termux's
-`/data/data/com.termux/files/home/...`) is *never* reachable even with All-files access — the
-profile must point at real shared storage such as `/storage/emulated/0`.
+**Local sync root → app-private storage (the FUSE-stall fix).** SAF covers *importing* the
+profile/key, but unison reads/writes the sync **roots** by raw path. Writing a shared-storage
+root like `/storage/emulated/0/...` goes through the **MediaProvider FUSE daemon** (the
+`/dev/fuse` mount an app gets with `targetSdk 34` + all-files access), which **stalls
+indefinitely on sustained large writes** — a large incoming file freezes mid-transfer at a
+64 KiB boundary and the whole sync hangs, with no "Lost connection" line to trip the reconnect
+logic (confirmed on device: the FUSE path hung twice on the same album, an app-private non-FUSE
+root completed the identical 164 MiB in ~5 s). Termux avoids this only by pinning `targetSdk 28`
+/ legacy storage, which hits the direct passthrough path (`/mnt/pass_through/.../emulated`, raw
+f2fs) instead of the FUSE daemon.
+
+So `SettingsFragment.rebaseSharedRoots()` rewrites any local root under `/storage/emulated/N`,
+`/sdcard`, or `/storage/self/primary` — on every launch-time re-import, idempotently — to an
+app-owned, non-FUSE directory: `getExternalFilesDir(null)/sync` (under `Android/data/<pkg>`,
+served by the passthrough path, browsable via a file manager) preferred, falling back to
+`getFilesDir()/sync` (internal `/data/data`) on ROMs that refuse to prepare `Android/data` —
+there `getExternalFilesDir()` returns null with `W ContextImpl: Failed to prepare ...`, seen on
+LineageOS. The `sync/` subdir keeps unison from ever treating `.unison`/`.ssh`/the binary
+symlinks as items to sync; the remote `socket://`/ssh root is left untouched, and a `# was: ...`
+comment records the original path.
+
+Because the local root is now always app-private, the app needs **no storage permission at
+all** — `MANAGE_EXTERNAL_STORAGE` and the old `hasAllFilesAccess()`/`ensureAllFilesAccess()`
+gate were removed (the legacy `READ/WRITE_EXTERNAL_STORAGE` were already gone). Trade-offs:
+synced files live in app-private storage and are **wiped on uninstall**, and on a ROM that blocks
+`Android/data` they are not browsable by other apps. A root inside *another* app's sandbox (e.g.
+Termux's `/data/data/com.termux/files/home/...`) was never reachable and still isn't.
+
+> **Archive-consistency gotcha.** unison keys its archive/fingerprint state (`.unison/ar*`,
+> `fp*`) by the canonical **root paths**, so rebasing the local root starts a fresh archive pair.
+> If you ever delete one side's archive by hand (or wipe `sync/`), unison aborts with "inconsistent
+> state … archive is missing on some hosts" until the *other* side's matching archive is deleted
+> too (or it's run once with `-ignorearchives`). Delete both halves to force a clean first-sync.
 
 ### Two run modes (both are `Service`s that exec unison)
 Both exec `./unison default -batch ...` — the `default` positional arg names the profile so
