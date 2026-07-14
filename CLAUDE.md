@@ -122,18 +122,30 @@ So `SettingsFragment.rebaseSharedRoots()` rewrites any local root under `/storag
 `/sdcard`, or `/storage/self/primary` — on every launch-time re-import, idempotently — to an
 app-owned, non-FUSE directory: `getExternalFilesDir(null)/sync` (under `Android/data/<pkg>`,
 served by the passthrough path, browsable via a file manager) preferred, falling back to
-`getFilesDir()/sync` (internal `/data/data`) on ROMs that refuse to prepare `Android/data` —
-there `getExternalFilesDir()` returns null with `W ContextImpl: Failed to prepare ...`, seen on
-LineageOS. The `sync/` subdir keeps unison from ever treating `.unison`/`.ssh`/the binary
-symlinks as items to sync; the remote `socket://`/ssh root is left untouched, and a `# was: ...`
-comment records the original path.
+`getFilesDir()/sync` (internal `/data/data`) whenever `getExternalFilesDir()` returns null. The
+`sync/` subdir keeps unison from ever treating `.unison`/`.ssh`/the binary symlinks as items to
+sync; the remote `socket://`/ssh root is left untouched, and a `# was: ...` comment records the
+original path.
+
+`getExternalFilesDir()` returns null when the app's `Android/data/<pkg>` dir doesn't already
+exist *and* the OS can't create it on demand: `getExternalFilesDir()` only runs the runtime
+"prepare" path (`StorageManagerService.mkdirs` → `vold.setupAppDir`, which stamps app
+ownership + SELinux label) when the dir is missing. On the dev device here (LineageOS 23.2 /
+Android 16 nightly, moto edge 30 neo) that path fails silently — `W ContextImpl: Failed to
+prepare .../Android/data/org.simeon.unison/files`, no vold log, and it survives reboot *and*
+uninstall/reinstall. It is **not** a ROM-wide `Android/data` block (other apps have their dirs);
+apps installed normally get `Android/data/<pkg>` created at install and never hit the broken
+prepare path, whereas this `adb install`'d build has no such dir and does. Net effect: on this
+device syncs land in internal storage (not browsable by other apps); on a stock ROM the external
+branch is used.
 
 Because the local root is now always app-private, the app needs **no storage permission at
 all** — `MANAGE_EXTERNAL_STORAGE` and the old `hasAllFilesAccess()`/`ensureAllFilesAccess()`
 gate were removed (the legacy `READ/WRITE_EXTERNAL_STORAGE` were already gone). Trade-offs:
-synced files live in app-private storage and are **wiped on uninstall**, and on a ROM that blocks
-`Android/data` they are not browsable by other apps. A root inside *another* app's sandbox (e.g.
-Termux's `/data/data/com.termux/files/home/...`) was never reachable and still isn't.
+synced files live in app-private storage and are **wiped on uninstall**, and when the internal
+fallback is used (see above) they are not browsable by other apps. A root inside *another* app's
+sandbox (e.g. Termux's `/data/data/com.termux/files/home/...`) was never reachable and still
+isn't.
 
 > **Archive-consistency gotcha.** unison keys its archive/fingerprint state (`.unison/ar*`,
 > `fp*`) by the canonical **root paths**, so rebasing the local root starts a fresh archive pair.
