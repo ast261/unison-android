@@ -22,8 +22,11 @@ import androidx.documentfile.provider.DocumentFile;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileReader;
+import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -32,6 +35,8 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -267,10 +272,78 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 prefs().edit().putStringSet("config_files", imported).apply();
+
+                // Redirect a shared-storage local root onto app-private external storage, which
+                // unison can write to without the MediaProvider FUSE stall (see rebaseSharedRoots).
+                for (String name : imported) {
+                    rebaseSharedRoots(new File(unisonDir, name));
+                }
             }
 
             setRunEnabled(defaultPrf().exists());
             updateSummaries();
+        }
+
+        // A "root = /storage/emulated/N..." (or /sdcard, /storage/self/primary) line in a profile:
+        // group 2 is the shared-storage mount, group 3 the optional path under it.
+        private static final Pattern SHARED_ROOT = Pattern.compile(
+                "^(\\s*root\\s*=\\s*)(/storage/emulated/\\d+|/sdcard|/storage/self/primary)(/.*)?\\s*$");
+
+        // Rewrites any shared-storage local root in a profile to an app-owned, non-FUSE directory.
+        // unison writes to /storage/emulated/0 through the MediaProvider FUSE daemon, which stalls
+        // indefinitely on sustained large writes — a big incoming file freezes mid-transfer and the
+        // whole sync hangs, with no "Lost connection" to trip the reconnect logic. App-owned storage
+        // is served by the direct passthrough path instead, so writes there don't stall. Prefer the
+        // external files dir (Android/data/<pkg>, browsable via a file manager); some ROMs (seen on
+        // LineageOS) refuse to prepare it and return null, so fall back to internal storage, which is
+        // also non-FUSE. Either base creates the directory owned by this app, which unison needs in
+        // order to cd into the root. Runs on every launch-time re-import, so it's idempotent (the
+        // freshly copied original is rewritten each time). Trade-off: synced files then live in
+        // app-private storage and are removed when the app is uninstalled.
+        private void rebaseSharedRoots(File prf) {
+            if (!prf.exists()) return;
+
+            File base = requireContext().getExternalFilesDir(null);
+            if (base == null) base = requireContext().getFilesDir();
+            // A dedicated subdir so unison never sees .unison/.ssh/the binaries as items to sync.
+            File root = new File(base, "sync");
+            if (!root.isDirectory() && !root.mkdirs()) {
+                Log.e("Unison", "Could not create local sync root " + root);
+                return;
+            }
+
+            StringBuilder out = new StringBuilder();
+            boolean changed = false;
+            try (BufferedReader r = new BufferedReader(new FileReader(prf))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    Matcher m = SHARED_ROOT.matcher(line);
+                    if (m.matches()) {
+                        out.append("# local root rebased to app-private storage (was: ")
+                                .append(line.trim()).append(")\n");
+                        out.append("root = ").append(root.getAbsolutePath()).append('\n');
+                        changed = true;
+                        Log.i("Unison", "Rebased local root in " + prf.getName() + " -> "
+                                + root.getAbsolutePath());
+                    }
+                    else {
+                        out.append(line).append('\n');
+                    }
+                }
+            }
+            catch (IOException e) {
+                Log.e("Unison", "Could not read " + prf.getName() + " to rebase root: "
+                        + e.getMessage());
+                return;
+            }
+
+            if (!changed) return;
+            try (FileWriter w = new FileWriter(prf)) {
+                w.write(out.toString());
+            }
+            catch (IOException e) {
+                Log.e("Unison", "Could not rewrite " + prf.getName() + ": " + e.getMessage());
+            }
         }
 
         // Imports the picked OpenSSH key. dropbearconvert only reads real file paths, so stream
