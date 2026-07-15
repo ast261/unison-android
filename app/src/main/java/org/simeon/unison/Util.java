@@ -30,6 +30,7 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Writer;
 import java.lang.reflect.Field;
 import java.util.Date;
@@ -98,6 +99,25 @@ public final class Util {
         writer.write("---- unison started " + new Date() + " ----\n");
         writer.flush();
         return writer;
+    }
+
+    // Continuously reads and discards a process stream on a daemon thread. unison writes its
+    // progress meter to stdout; the app only reads stderr, so an undrained stdout pipe fills its
+    // ~64 KiB kernel buffer on a long/large sync, blocking unison's write() forever (and, since
+    // unison is single-threaded, freezing stderr too) — a hard hang with no "Lost connection".
+    // Draining stdout to nowhere prevents that. The thread ends at EOF when the process exits.
+    static void drain(final InputStream in) {
+        Thread t = new Thread(() -> {
+            byte[] buf = new byte[4096];
+            try {
+                while (in.read(buf) != -1) { /* discard */ }
+            }
+            catch (IOException ignored) {
+                // Stream closed as the process exits; nothing to do.
+            }
+        }, "unison-stdout-drain");
+        t.setDaemon(true);
+        t.start();
     }
 
 }

@@ -107,45 +107,55 @@ in `filesDir` are refreshed from the source on every launch (surviving reboots) 
 summaries show the chosen folder/file names. Run buttons are only enabled once
 `.unison/default.prf` is present. See `sample.prf` for the expected profile format.
 
-**Local sync root → app-private storage (the FUSE-stall fix).** SAF covers *importing* the
-profile/key, but unison reads/writes the sync **roots** by raw path. Writing a shared-storage
-root like `/storage/emulated/0/...` goes through the **MediaProvider FUSE daemon** (the
-`/dev/fuse` mount an app gets with `targetSdk 34` + all-files access), which **stalls
-indefinitely on sustained large writes** — a large incoming file freezes mid-transfer at a
-64 KiB boundary and the whole sync hangs, with no "Lost connection" line to trip the reconnect
-logic (confirmed on device: the FUSE path hung twice on the same album, an app-private non-FUSE
-root completed the identical 164 MiB in ~5 s). Termux avoids this only by pinning `targetSdk 28`
-/ legacy storage, which hits the direct passthrough path (`/mnt/pass_through/.../emulated`, raw
-f2fs) instead of the FUSE daemon.
+**The mid-sync hang: an stdout-pipe deadlock (NOT a FUSE stall).** Long syncs to a
+`/storage/emulated/0` local root would freeze mid-transfer — the process staying alive, no
+"Lost connection" line to trip the reconnect logic. This was **originally misdiagnosed as a
+MediaProvider FUSE write-stall** and worked around by rebasing the root to app-private storage
+(see `rebaseSharedRoots` below). The real cause is in *this app*: `startProcess()` reads only
+the child's **stderr** (`proc.getErrorStream()`) and never drained its **stdout**. unison writes
+its progress meter to stdout; once ~64 KiB accumulates in the unread pipe, unison's `write()`
+blocks forever, and because unison is single-threaded it then stops reading its socket too — so
+the phone's TCP rx-queue fills (~1 MB) and the whole sync wedges. The earlier "freezes at a
+64 KiB boundary" was the **pipe buffer filling**, not a FUSE block size; the filling rx-queue
+was a *symptom* of unison being blocked, not the cause. A short sync finishes before the pipe
+fills, which is why the old A/B test (fast app-private root "worked", slow shared root "hung")
+looked like a storage-path problem.
 
-So `SettingsFragment.rebaseSharedRoots()` rewrites any local root under `/storage/emulated/N`,
-`/sdcard`, or `/storage/self/primary` — on every launch-time re-import, idempotently — to an
-app-owned, non-FUSE directory: `getExternalFilesDir(null)/sync` (under `Android/data/<pkg>`,
-served by the passthrough path, browsable via a file manager) preferred, falling back to
-`getFilesDir()/sync` (internal `/data/data`) whenever `getExternalFilesDir()` returns null. The
-`sync/` subdir keeps unison from ever treating `.unison`/`.ssh`/the binary symlinks as items to
-sync; the remote `socket://`/ssh root is left untouched, and a `# was: ...` comment records the
-original path.
+**Fix (`Util.drain`, both services).** After `exec`, `SingleRunService`/`UnisonService` spawn a
+daemon thread that reads and discards `proc.getInputStream()` (stdout) to EOF, so the pipe can
+never fill. Verified end-to-end 2026-07-15 with an unmodified `root = /storage/emulated/0`:
+5.95 GiB out (local→remote) then 2.64 GiB *in* (remote→local, the exact sustained-write
+direction the FUSE theory blamed) both completed with no stall — so **the FUSE daemon handles
+shared-storage roots fine in both directions**, and `rebaseSharedRoots` is *not* needed for
+correctness.
 
-`getExternalFilesDir()` returns null when the app's `Android/data/<pkg>` dir doesn't already
-exist *and* the OS can't create it on demand: `getExternalFilesDir()` only runs the runtime
-"prepare" path (`StorageManagerService.mkdirs` → `vold.setupAppDir`, which stamps app
-ownership + SELinux label) when the dir is missing. On the dev device here (LineageOS 23.2 /
-Android 16 nightly, moto edge 30 neo) that path fails silently — `W ContextImpl: Failed to
-prepare .../Android/data/org.simeon.unison/files`, no vold log, and it survives reboot *and*
-uninstall/reinstall. It is **not** a ROM-wide `Android/data` block (other apps have their dirs);
-apps installed normally get `Android/data/<pkg>` created at install and never hit the broken
-prepare path, whereas this `adb install`'d build has no such dir and does. Net effect: on this
-device syncs land in internal storage (not browsable by other apps); on a stock ROM the external
-branch is used.
+**`rebaseSharedRoots` (still present, now optional).** Built on the disproven FUSE theory, it
+rewrites any local root under `/storage/emulated/N`, `/sdcard`, or `/storage/self/primary` — on
+every launch-time re-import, idempotently — to an app-owned dir (`getExternalFilesDir(null)/sync`
+under `Android/data/<pkg>`, falling back to `getFilesDir()/sync` when the external dir is null),
+recording the original with a `# was: ...` comment. Since the deadlock is fixed, this only trades
+one downside for another: an app-private root is **wiped on uninstall** and (when the internal
+fallback is hit) not browsable by other apps, whereas a shared-storage root survives uninstall
+and is browsable but needs `MANAGE_EXTERNAL_STORAGE`. Left in place pending a decision to
+drop/gate it; the `sync/` subdir it uses keeps unison from ever treating `.unison`/`.ssh`/the
+binary symlinks as items to sync.
 
-Because the local root is now always app-private, the app needs **no storage permission at
-all** — `MANAGE_EXTERNAL_STORAGE` and the old `hasAllFilesAccess()`/`ensureAllFilesAccess()`
-gate were removed (the legacy `READ/WRITE_EXTERNAL_STORAGE` were already gone). Trade-offs:
-synced files live in app-private storage and are **wiped on uninstall**, and when the internal
-fallback is used (see above) they are not browsable by other apps. A root inside *another* app's
-sandbox (e.g. Termux's `/data/data/com.termux/files/home/...`) was never reachable and still
-isn't.
+> **Device note (only relevant while `rebaseSharedRoots` runs):** `getExternalFilesDir()` returns
+> null when `Android/data/<pkg>` doesn't already exist *and* the OS can't create it on demand — it
+> only runs the runtime "prepare" path (`StorageManagerService.mkdirs` → `vold.setupAppDir`) when
+> the dir is missing, and on the dev device here (LineageOS 23.2 / Android 16 nightly, moto edge 30
+> neo) that path fails silently (`W ContextImpl: Failed to prepare …`, no vold log, survives reboot
+> AND uninstall/reinstall). It is **not** a ROM-wide `Android/data` block — normally-installed apps
+> get the dir at install and sidestep the broken prepare path; this `adb install`'d build has no
+> dir and hits it, so the rebase falls back to internal storage here.
+
+**Storage permission.** With the local root rebased to app-private storage, the app needs **no
+storage permission** — `MANAGE_EXTERNAL_STORAGE` and the `hasAllFilesAccess()`/
+`ensureAllFilesAccess()` gate were removed (legacy `READ/WRITE_EXTERNAL_STORAGE` were already
+gone). If `rebaseSharedRoots` is ever dropped/disabled so unison keeps a raw `/storage/emulated/0`
+root, that permission (and the gate) must come back — writing there without it fails with `EACCES`
+before FUSE is even reached. A root inside *another* app's sandbox (e.g. Termux's
+`/data/data/com.termux/files/home/...`) was never reachable and still isn't.
 
 > **Archive-consistency gotcha.** unison keys its archive/fingerprint state (`.unison/ar*`,
 > `fp*`) by the canonical **root paths**, so rebasing the local root starts a fresh archive pair.
@@ -172,9 +182,12 @@ background service is already live, routes straight to `ControlActivity` instead
 settings screen.
 
 ### Output/status plumbing
-All unison output arrives on the process **stderr** stream, read line-by-line in
-`startProcess()`. Two channels fan out to bound activities via `OutputServiceBinder` /
-`OutputServiceListener`:
+All the unison output the app *acts on* arrives on the process **stderr** stream, read
+line-by-line in `startProcess()`. unison also writes a progress meter to **stdout**, which the
+app doesn't parse but **must still drain** — `startProcess()` calls `Util.drain(proc.getInputStream())`
+to read and discard it on a daemon thread. Skipping that lets the 64 KiB stdout pipe fill and
+deadlocks unison mid-sync (see the stdout-pipe-deadlock note above). Two channels fan out the
+stderr lines to bound activities via `OutputServiceBinder` / `OutputServiceListener`:
 - `broadcastUpdate(line)` — appends raw output to a shared `StringBuffer`, drives the
   live text view (`ServiceOutputActivity`).
 - `broadcastStatus()` — signals a status change (icon/state), consumed by `ControlActivity`.

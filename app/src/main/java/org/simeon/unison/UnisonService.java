@@ -190,6 +190,7 @@ public class UnisonService extends Service {
                     new String[]{"HOME=" + getFilesDir(), "PATH=" + getFilesDir(), "LD_LIBRARY_PATH=" + getFilesDir() + "/lib"},
                     getFilesDir());
 
+            Util.drain(proc.getInputStream());  // discard stdout so its pipe can't fill and hang unison
             BufferedReader errRead = new BufferedReader(new InputStreamReader(proc.getErrorStream()));
             Writer logWrite = Util.openLog(this);
             try {
