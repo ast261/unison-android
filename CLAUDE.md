@@ -111,7 +111,8 @@ summaries show the chosen folder/file names. Run buttons are only enabled once
 `/storage/emulated/0` local root would freeze mid-transfer — the process staying alive, no
 "Lost connection" line to trip the reconnect logic. This was **originally misdiagnosed as a
 MediaProvider FUSE write-stall** and worked around by rebasing the root to app-private storage
-(see `rebaseSharedRoots` below). The real cause is in *this app*: `startProcess()` reads only
+(the `rebaseSharedRoots` rewrite, since removed — see below). The real cause is in *this app*:
+`startProcess()` reads only
 the child's **stderr** (`proc.getErrorStream()`) and never drained its **stdout**. unison writes
 its progress meter to stdout; once ~64 KiB accumulates in the unread pipe, unison's `write()`
 blocks forever, and because unison is single-threaded it then stops reading its socket too — so
@@ -129,39 +130,32 @@ direction the FUSE theory blamed) both completed with no stall — so **the FUSE
 shared-storage roots fine in both directions**, and `rebaseSharedRoots` is *not* needed for
 correctness.
 
-**`rebaseSharedRoots` (still present, now optional).** Built on the disproven FUSE theory, it
-rewrites any local root under `/storage/emulated/N`, `/sdcard`, or `/storage/self/primary` — on
-every launch-time re-import, idempotently — to an app-owned dir (`getExternalFilesDir(null)/sync`
-under `Android/data/<pkg>`, falling back to `getFilesDir()/sync` when the external dir is null),
-recording the original with a `# was: ...` comment. Since the deadlock is fixed, this only trades
-one downside for another: an app-private root is **wiped on uninstall** and (when the internal
-fallback is hit) not browsable by other apps, whereas a shared-storage root survives uninstall
-and is browsable but needs `MANAGE_EXTERNAL_STORAGE`. Left in place pending a decision to
-drop/gate it; the `sync/` subdir it uses keeps unison from ever treating `.unison`/`.ssh`/the
-binary symlinks as items to sync.
+**Shared-storage roots run as-is.** unison reads/writes the sync roots by raw path, and a local
+root like `root = /storage/emulated/0` is now left untouched — unison writes it directly through
+the MediaProvider FUSE daemon, which works fine in both directions (verified above) with the
+stdout deadlock fixed. Earlier builds rewrote such roots to app-private storage
+(`SettingsFragment.rebaseSharedRoots` → `getExternalFilesDir(null)/sync` or `getFilesDir()/sync`)
+to dodge the presumed FUSE stall; **that was removed** once the real cause (the stdout pipe) was
+found, because app-private storage is *worse* for a sync app — **wiped on uninstall**, and not
+browsable by other apps on ROMs where `getExternalFilesDir()` returns null. A root inside
+*another* app's sandbox (e.g. Termux's `/data/data/com.termux/files/home/...`) was never reachable
+and still isn't. SAF is still used only to *import* the profile/key (no permission needed for
+that); only the sync roots need raw-path access.
 
-> **Device note (only relevant while `rebaseSharedRoots` runs):** `getExternalFilesDir()` returns
-> null when `Android/data/<pkg>` doesn't already exist *and* the OS can't create it on demand — it
-> only runs the runtime "prepare" path (`StorageManagerService.mkdirs` → `vold.setupAppDir`) when
-> the dir is missing, and on the dev device here (LineageOS 23.2 / Android 16 nightly, moto edge 30
-> neo) that path fails silently (`W ContextImpl: Failed to prepare …`, no vold log, survives reboot
-> AND uninstall/reinstall). It is **not** a ROM-wide `Android/data` block — normally-installed apps
-> get the dir at install and sidestep the broken prepare path; this `adb install`'d build has no
-> dir and hits it, so the rebase falls back to internal storage here.
-
-**Storage permission.** With the local root rebased to app-private storage, the app needs **no
-storage permission** — `MANAGE_EXTERNAL_STORAGE` and the `hasAllFilesAccess()`/
-`ensureAllFilesAccess()` gate were removed (legacy `READ/WRITE_EXTERNAL_STORAGE` were already
-gone). If `rebaseSharedRoots` is ever dropped/disabled so unison keeps a raw `/storage/emulated/0`
-root, that permission (and the gate) must come back — writing there without it fails with `EACCES`
-before FUSE is even reached. A root inside *another* app's sandbox (e.g. Termux's
-`/data/data/com.termux/files/home/...`) was never reachable and still isn't.
+**Storage permission.** Because unison writes a raw shared-storage root, the app needs All-files
+access: `MANAGE_EXTERNAL_STORAGE` in the manifest, gated at run time by `hasAllFilesAccess()` /
+`ensureAllFilesAccess()` (`SettingsFragment`). The two run buttons call `ensureAllFilesAccess()`
+and, if it isn't granted yet, bounce the user to the per-app All-files-access settings screen
+(`ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`, falling back to the global list) instead of
+starting the sync. Below Android 11 there's no such permission (legacy storage), so the gate
+treats access as available. Writing to shared storage without it fails with `EACCES` before FUSE
+is even reached. (The legacy `READ/WRITE_EXTERNAL_STORAGE` are not used.)
 
 > **Archive-consistency gotcha.** unison keys its archive/fingerprint state (`.unison/ar*`,
-> `fp*`) by the canonical **root paths**, so rebasing the local root starts a fresh archive pair.
-> If you ever delete one side's archive by hand (or wipe `sync/`), unison aborts with "inconsistent
-> state … archive is missing on some hosts" until the *other* side's matching archive is deleted
-> too (or it's run once with `-ignorearchives`). Delete both halves to force a clean first-sync.
+> `fp*`) by the canonical **root paths**. Changing a root path starts a fresh archive pair, and if
+> you delete one side's archive by hand, unison aborts with "inconsistent state … archive is
+> missing on some hosts" until the *other* side's matching archive is deleted too (or it's run once
+> with `-ignorearchives`). Delete both halves to force a clean first-sync.
 
 ### Two run modes (both are `Service`s that exec unison)
 Both exec `./unison default -batch ...` — the `default` positional arg names the profile so
