@@ -80,32 +80,35 @@ etc. — all paths are relative to `filesDir`.
 > symlink. The 16 KB-page alignment issue above is still separate and unfixed.
 
 ### Config flow (MainActivity.SettingsFragment)
-The user configures two things — `config_file` (the Unison profile *folder*) and `key_file` (an
-OpenSSH private key) — through the **Storage Access Framework**, *not* by typing a path. Scoped
-storage on Android 10+ blocks the old approach (a text-path `EditTextPreference` read via
-`cp`/raw `File`) — arbitrary `/sdcard` paths aren't readable and the app never held the runtime
-storage permission — so a plain-path field silently left the run buttons disabled. Both prefs
-are now plain `Preference` items that launch a picker and read via `ContentResolver` (no storage
-permission needed):
-- **Profile** — picked with `ACTION_OPEN_DOCUMENT_TREE` (a *folder*, not a single file). Every
-  `*.prf` in the chosen folder is enumerated with `DocumentFile` and copied into
-  `filesDir/.unison/` under its own name. Picking the folder (rather than one file) is what makes
-  profiles pulled in via unison `include <name>` directives work — `default.prf` plus the
-  `common.prf` etc. it includes all land in `.unison/`. Existing `.unison/*.prf` are cleared
-  before a successful copy so renamed/removed profiles don't linger; an unreadable folder (grant
-  lost) leaves the previous copies in place.
-- **Key** — picked with `ACTION_OPEN_DOCUMENT` (single file), streamed to a temp file, converted
-  OpenSSH → Dropbear via `./dropbearconvert` into `.ssh/dbr_key.new`, then swapped over
-  `.ssh/dbr_key` only on success (the bundled `ssh` is Dropbear's `dbclient`, not OpenSSH —
-  `dropbearconvert` needs a real file path, hence the temp copy). Irrelevant for `socket://`
-  roots, which use no ssh.
+The user configures two things — `config_file` (the Unison profile) and `key_file` (an OpenSSH
+private key) — through **two different mechanisms**, because the Storage Access Framework proved
+unreliable for the profile on some devices:
+- **Profile** — chosen with a **raw `java.io.File` browser** (`browseForProfile`), a plain
+  `AlertDialog` list that walks the shared-storage tree (directories first; `../` steps up, floored
+  at `Environment.getExternalStorageDirectory()`). It reads via raw paths, which needs **All-files
+  access** — so tapping `config_file` calls `ensureAllFilesAccess()` first and bounces to the
+  grant screen if needed. This deliberately avoids SAF: the *folder* picker
+  (`ACTION_OPEN_DOCUMENT_TREE`) rejects most `/sdcard` folders with "To protect your privacy,
+  choose another folder", and the *single-file* picker (`ACTION_OPEN_DOCUMENT`) showed an **empty
+  internal-storage root** on at least one device (a Moto Edge 30 Neo). The tapped file is copied to
+  `filesDir/.unison/default.prf` (the name unison loads for the `default` profile) regardless of
+  its source name, and its raw path is remembered in `config_path` so the copy is refreshed on
+  every launch. **Only that one file is imported**, so profiles pulled in via unison
+  `include <name>` directives are *not* supported — a single self-contained `default.prf` is
+  expected. Files a previous *folder*-style import left behind (tracked in the `config_files` set)
+  are cleared first so they don't linger; a failed read leaves the previous copy in place.
+- **Key** — still chosen through the **SAF single-file picker** (`ACTION_OPEN_DOCUMENT`), read via
+  `ContentResolver`. The picked file is streamed to a temp file, converted OpenSSH → Dropbear via
+  `./dropbearconvert` into `.ssh/dbr_key.new`, then swapped over `.ssh/dbr_key` only on success
+  (the bundled `ssh` is Dropbear's `dbclient`, not OpenSSH — `dropbearconvert` needs a real file
+  path, hence the temp copy). The picked URI gets a **persistable read grant**
+  (`takePersistableUriPermission`) and its URI + display name are stored (`key_uri`/`key_name`),
+  so the copy is refreshed on every launch (surviving reboots). Irrelevant for `socket://` roots,
+  which use no ssh.
 
-Each picked URI gets a **persistable read grant** (`takePersistableUriPermission`) and its
-URI + display name are stored in SharedPreferences (`config_uri`/`config_name`,
-`key_uri`/`key_name`; the folder's imported filenames in the `config_files` set), so the copies
-in `filesDir` are refreshed from the source on every launch (surviving reboots) and the
-summaries show the chosen folder/file names. Run buttons are only enabled once
-`.unison/default.prf` is present. See `sample.prf` for the expected profile format.
+Both preference summaries show the chosen file names (`config_name`/`key_name`). Run buttons are
+only enabled once `.unison/default.prf` is present. See `sample.prf` for the expected profile
+format.
 
 **The mid-sync hang: an stdout-pipe deadlock (NOT a FUSE stall).** Long syncs to a
 `/storage/emulated/0` local root would freeze mid-transfer — the process staying alive, no

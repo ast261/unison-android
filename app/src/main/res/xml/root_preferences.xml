@@ -20,7 +20,7 @@
 
         <Preference
             app:key="config_file"
-            app:title="Preferences folder" />
+            app:title="Unison profile" />
 
         <Preference
             app:key="key_file"

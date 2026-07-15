@@ -7,7 +7,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.system.ErrnoException;
@@ -17,21 +16,20 @@ import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.documentfile.provider.DocumentFile;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -89,15 +87,13 @@ public class MainActivity extends AppCompatActivity {
 
     public static class SettingsFragment extends PreferenceFragmentCompat {
 
-        // Scoped storage (Android 10+) forbids reading arbitrary /sdcard paths, so the profile
-        // and key are chosen through the Storage Access Framework. The picked URIs are read via
-        // ContentResolver — no storage permission needed — and remembered so we can re-import on
-        // later launches. The profile picker selects the .unison *folder* (not a single file) so
-        // profiles pulled in via "include" directives are copied along with default.prf.
-        private final ActivityResultLauncher<Uri> pickConfig =
-                registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), uri -> {
-                    if (uri != null) importConfig(uri, true);
-                });
+        // The profile is chosen with a plain java.io.File browser (see browseForProfile), NOT the
+        // Storage Access Framework: SAF proved unreliable on some devices — the folder picker
+        // (ACTION_OPEN_DOCUMENT_TREE) rejects most /sdcard folders ("choose another folder"), and
+        // the single-file picker (ACTION_OPEN_DOCUMENT) showed an empty internal-storage root.
+        // Raw access works directly under All-files access (MANAGE_EXTERNAL_STORAGE), which the
+        // app already needs to reach shared-storage sync roots. The key still uses SAF (a single
+        // file dropbearconvert converts), which is less prone to the folder issues above.
         private final ActivityResultLauncher<String[]> pickKey =
                 registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
                     if (uri != null) importKey(uri, true);
@@ -117,21 +113,13 @@ public class MainActivity extends AppCompatActivity {
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
             setPreferencesFromResource(R.xml.root_preferences, rootKey);
 
-            // Refresh the copies in filesDir from the previously picked documents so edits to
-            // the source files are picked up. Failures here keep the last good copy in place.
-            String configUri = prefs().getString("config_uri", null);
-            if (configUri != null) {
-                Uri uri = Uri.parse(configUri);
-                boolean isTree = Build.VERSION.SDK_INT < Build.VERSION_CODES.N
-                        || DocumentsContract.isTreeUri(uri);
-                if (isTree) {
-                    importConfig(uri, false);
-                }
-                else {
-                    // Stale single-file URI from an older build (profile was a file, not a
-                    // folder); drop it so the user re-picks a folder instead of crashing.
-                    prefs().edit().remove("config_uri").remove("config_name").apply();
-                }
+            // Re-import the profile and key from the previously chosen sources on every launch so
+            // edits to them are picked up. Failures here (e.g. the profile file moved, or All-files
+            // access not granted yet) keep the last good copy in place.
+            String configPath = prefs().getString("config_path", null);
+            if (configPath != null) {
+                File src = new File(configPath);
+                if (src.isFile()) importConfig(src);
             }
             String keyUri = prefs().getString("key_uri", null);
             if (keyUri != null) importKey(Uri.parse(keyUri), false);
@@ -144,7 +132,14 @@ public class MainActivity extends AppCompatActivity {
         public boolean onPreferenceTreeClick(Preference preference) {
             switch (preference.getKey()) {
                 case "config_file":
-                    pickConfig.launch(null);
+                    if (!ensureAllFilesAccess()) break;
+                    File start = Environment.getExternalStorageDirectory();
+                    String prev = prefs().getString("config_path", null);
+                    if (prev != null) {
+                        File parent = new File(prev).getParentFile();
+                        if (parent != null && parent.isDirectory()) start = parent;
+                    }
+                    browseForProfile(start);
                     break;
                 case "key_file":
                     pickKey.launch(new String[]{"*/*"});
@@ -222,52 +217,66 @@ public class MainActivity extends AppCompatActivity {
             findPreference("start_boot").setEnabled(enabled);
         }
 
-        // Copies every *.prf from the picked folder into .unison/ (preserving names), so a
-        // default.prf that pulls in others via "include" gets those too. If the folder can't be
-        // read (grant lost on a launch-time refresh) or holds no profiles, the previous copies
-        // are left in place. Run buttons enable only once .unison/default.prf is present.
-        private void importConfig(Uri treeUri, boolean persist) {
-            if (persist) persistTree(treeUri);
+        // A raw-filesystem browser (java.io.File) shown in a dialog, used instead of SAF to pick
+        // the profile. Lists the folder's entries (directories first, alphabetical), lets the user
+        // descend into folders or step up to the parent, and imports a tapped file. Reads work
+        // because the caller ensured All-files access; an unreadable folder just lists empty.
+        private void browseForProfile(final File dir) {
+            File[] listing = dir.listFiles();
+            List<File> entries = new ArrayList<>();
+            if (listing != null) Collections.addAll(entries, listing);
+            Collections.sort(entries, (a, b) -> {
+                if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+                return a.getName().compareToIgnoreCase(b.getName());
+            });
 
+            final List<String> labels = new ArrayList<>();
+            final List<File> targets = new ArrayList<>();
+            File root = Environment.getExternalStorageDirectory();
+            if (!dir.equals(root) && dir.getParentFile() != null) {
+                labels.add("../");
+                targets.add(dir.getParentFile());
+            }
+            for (File f : entries) {
+                labels.add(f.isDirectory() ? f.getName() + "/" : f.getName());
+                targets.add(f);
+            }
+
+            new AlertDialog.Builder(requireContext())
+                    .setTitle(dir.getAbsolutePath())
+                    .setItems(labels.toArray(new String[0]), (d, which) -> {
+                        File chosen = targets.get(which);
+                        if (chosen.isDirectory()) browseForProfile(chosen);
+                        else importConfig(chosen);
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+        }
+
+        // Imports the chosen profile file as .unison/default.prf (the name unison loads for the
+        // "default" profile), regardless of the source file's name. Only this one file is copied,
+        // so unison "include" directives that pull in sibling profiles are not supported. The raw
+        // source path is remembered (config_path) so the copy is refreshed on every launch. On a
+        // failed read the previous copy is left in place. Run buttons enable only once
+        // .unison/default.prf is present.
+        private void importConfig(File src) {
+            // Drop any files a previous *folder* import brought in (tracked in config_files) so
+            // stale include files don't linger, without touching unison's own runtime state.
             File unisonDir = new File(requireContext().getFilesDir(), ".unison");
+            for (String prev : prefs().getStringSet("config_files", Collections.emptySet())) {
+                new File(unisonDir, prev).delete();
+            }
 
-            List<DocumentFile> files = new ArrayList<>();
             try {
-                DocumentFile tree = DocumentFile.fromTreeUri(requireContext(), treeUri);
-                if (tree != null && tree.isDirectory()) {
-                    for (DocumentFile child : tree.listFiles()) {
-                        if (child.isFile() && child.getName() != null) {
-                            files.add(child);
-                        }
-                    }
-                }
+                copyFile(src, defaultPrf());
+                prefs().edit()
+                        .putString("config_path", src.getAbsolutePath())
+                        .putString("config_name", src.getName())
+                        .putStringSet("config_files", Collections.singleton("default.prf"))
+                        .apply();
             }
-            catch (Exception e) {
-                Log.e("Unison", "Could not read profile folder " + treeUri + ": " + e.getMessage());
-            }
-
-            if (files.isEmpty()) {
-                Log.w("Unison", "No files found under " + treeUri);
-            }
-            else {
-                // Copy every file in the folder (not just *.prf): unison's "include <name>" reads
-                // a file named exactly <name>, so extension-less includes like "common" must come
-                // along too. Remove only the files a previous pick imported — tracked in
-                // config_files — so unison's own runtime state (archives, unison.log) is untouched.
-                for (String prev : prefs().getStringSet("config_files", Collections.emptySet())) {
-                    new File(unisonDir, prev).delete();
-                }
-                Set<String> imported = new HashSet<>();
-                for (DocumentFile f : files) {
-                    try {
-                        copy(f.getUri(), new File(unisonDir, f.getName()));
-                        imported.add(f.getName());
-                    }
-                    catch (IOException e) {
-                        Log.e("Unison", "Could not copy " + f.getName() + ": " + e.getMessage());
-                    }
-                }
-                prefs().edit().putStringSet("config_files", imported).apply();
+            catch (IOException e) {
+                Log.e("Unison", "Could not import profile " + src + ": " + e.getMessage());
             }
 
             setRunEnabled(defaultPrf().exists());
@@ -310,25 +319,6 @@ public class MainActivity extends AppCompatActivity {
             updateSummaries();
         }
 
-        // Remember a freshly picked folder: take a persistable read grant so it survives reboots,
-        // and store the tree URI and folder name for the summary and launch-time refresh.
-        private void persistTree(Uri treeUri) {
-            try {
-                requireContext().getContentResolver().takePersistableUriPermission(
-                        treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            }
-            catch (SecurityException e) {
-                Log.e("Unison", "Could not persist access to " + treeUri + ": " + e.getMessage());
-            }
-            DocumentFile tree = DocumentFile.fromTreeUri(requireContext(), treeUri);
-            String name = (tree != null && tree.getName() != null)
-                    ? tree.getName() : treeUri.getLastPathSegment();
-            prefs().edit()
-                    .putString("config_uri", treeUri.toString())
-                    .putString("config_name", name)
-                    .apply();
-        }
-
         // Remember a freshly picked document: take a persistable read grant so it survives
         // reboots, and store its URI and display name for summaries and launch-time refresh.
         private void persistPick(Uri uri, String uriKey, String nameKey) {
@@ -349,7 +339,7 @@ public class MainActivity extends AppCompatActivity {
             String configName = prefs().getString("config_name", null);
             String keyName = prefs().getString("key_name", null);
             findPreference("config_file").setSummary(
-                    configName != null ? configName : "Tap to choose the folder holding default.prf");
+                    configName != null ? configName : "Tap to choose a Unison profile (default.prf)");
             findPreference("key_file").setSummary(
                     keyName != null ? keyName : "Tap to choose an OpenSSH private key");
         }
@@ -375,5 +365,15 @@ public class MainActivity extends AppCompatActivity {
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             }
         }
+
+        private void copyFile(File src, File dest) throws IOException {
+            try (InputStream in = new FileInputStream(src);
+                 OutputStream out = new FileOutputStream(dest)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+        }
+
     }
 }
