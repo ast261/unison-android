@@ -38,16 +38,6 @@
             app:key="log"
             app:title="View log file" />
 
-        <Preference
-            app:key="feedback"
-            app:title="Provide feedback"
-            app:summary="Or submit a bug report"/>
-
-        <Preference
-            app:key="about"
-            app:title="README"
-            app:summary="Open GitHub page" />
-
     </PreferenceCategory>
 
 </androidx.preference.PreferenceScreen>

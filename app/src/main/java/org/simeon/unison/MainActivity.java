@@ -260,16 +260,6 @@ public class MainActivity extends AppCompatActivity {
                     startActivity(new Intent(getActivity(), FileViewActivity.class).
                             putExtra("file", getActivity().getFilesDir() + "/unison.log"));
                     break;
-                case "feedback":
-                    startActivity(Intent.createChooser(
-                            new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + getString(R.string.email))),
-                            "E-mail developer"));
-                    break;
-                case "about":
-                    startActivity(Intent.createChooser(
-                            new Intent(Intent.ACTION_VIEW, Uri.parse(getString(R.string.website))),
-                            "Open GitHub page"));
-                    break;
             }
 
             return true;
