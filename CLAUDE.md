@@ -166,6 +166,24 @@ as the working directory. This is why the binaries are invoked as `./unison`, ke
 > (`app=com.termux.boot`), so it is inherent to unison on Android.
 
 ### Config flow (MainActivity.SettingsFragment)
+`MainActivity` shows two preference screens, both hosted in `settings_activity.xml` and both served
+by `SettingsFragment` — which one it inflates comes from the `prefs_res` fragment argument
+(`SettingsFragment.create()`), because the import logic behind the two config keys lives in that
+class and is not worth duplicating into a second fragment:
+- **launch screen** (`res/xml/root_preferences.xml`) — the `Main` and `Help` categories.
+- **Configuration** (`res/xml/config_preferences.xml`) — `config_file` + `key_file`, reached from
+  the gear in the action bar (`res/menu/main.xml`), pushed onto the fragment back stack. It is not
+  a separate `Activity`, so the action bar is driven by hand from an `OnBackStackChangedListener`
+  (`syncActionBar`): title and up-arrow follow the back stack, and `onPrepareOptionsMenu` hides the
+  gear once you are already on the screen it leads to.
+
+Because the tree is split, **a given key exists on only one screen** and `findPreference` returns
+null on the other — hence the `setEnabled`/`setSummary` null-guard helpers. For the same reason
+`setRunEnabled` runs from `onResume`, not `onCreatePreferences`: importing a profile happens on the
+Configuration screen while the launch screen sits *stopped* on the back stack, so it would
+otherwise keep its run buttons disabled until the next launch. The launch-time re-import is gated
+to the root screen so that opening Configuration doesn't re-run `dropbearconvert` every visit.
+
 The user configures two things — `config_file` (the Unison profile) and `key_file` (an OpenSSH
 private key) — through **two different mechanisms**, because the Storage Access Framework proved
 unreliable for the profile on some devices:
@@ -344,8 +362,11 @@ On a "Lost connection" line and if `auto_restart` is set, a `Timer` retries `rec
   `-perms 0 -dontchmod` because Android external storage lacks POSIX perms/symlinks.
 - `Util.getProcessPid()` reads the private `pid` field of `java.lang.Process` via reflection
   — a documented hack, needed for the pause/resume SIGSTOP/SIGCONT feature.
-- Preference keys are the contract between UI and logic: `config_file`, `key_file`,
-  `auto_restart`, `start_boot`, `run_once`, `run_background`, `log`. They appear in
-  `res/xml/root_preferences.xml` and are matched by string in the activities.
+- Preference keys are the contract between UI and logic, matched by string in the activities. They
+  are spread over three XML files: `res/xml/root_preferences.xml` (`run_once`, `run_background`,
+  `start_boot`, `log`, `feedback`, `about`), `res/xml/config_preferences.xml` (`config_file`,
+  `key_file`) and `res/xml/control.xml` (`auto_restart`, read back in `UnisonService`) — the last
+  being `ControlActivity`'s screen, which has its own `SettingsFragment` and shares only the
+  `settings_activity.xml` layout.
 - `todo.md` tracks the author's known issues (safer service code, profile reload on restart,
   better status messages); worth consulting before larger refactors.

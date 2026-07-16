@@ -14,19 +14,9 @@
   ~ limitations under the License.
   -->
 
+<!-- MainActivity's launch screen. The profile and ssh key live on a separate screen
+     (config_preferences.xml), reached from the gear in the action bar. -->
 <androidx.preference.PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
-
-    <PreferenceCategory app:title="Configuration">
-
-        <Preference
-            app:key="config_file"
-            app:title="Unison profile" />
-
-        <Preference
-            app:key="key_file"
-            app:title="ssh key file" />
-
-    </PreferenceCategory>
 
     <PreferenceCategory app:title="Main">
 
@@ -46,23 +36,23 @@
             app:title="Auto-start on boot"
             app:summary="Start Unison in background on boot" />
 
-        <PreferenceCategory app:title="Help">
+    </PreferenceCategory>
 
-            <Preference
-                app:key="log"
-                app:title="View log file" />
+    <PreferenceCategory app:title="Help">
 
-            <Preference
-                app:key="feedback"
-                app:title="Provide feedback"
-                app:summary="Or submit a bug report"/>
+        <Preference
+            app:key="log"
+            app:title="View log file" />
 
-            <Preference
-                app:key="about"
-                app:title="README"
-                app:summary="Open GitHub page" />
+        <Preference
+            app:key="feedback"
+            app:title="Provide feedback"
+            app:summary="Or submit a bug report"/>
 
-        </PreferenceCategory>
+        <Preference
+            app:key="about"
+            app:title="README"
+            app:summary="Open GitHub page" />
 
     </PreferenceCategory>
 

@@ -14,10 +14,13 @@ import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.preference.Preference;
@@ -90,8 +93,9 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.settings_activity);
         getSupportFragmentManager()
                 .beginTransaction()
-                .replace(R.id.settings, new SettingsFragment())
+                .replace(R.id.settings, SettingsFragment.create(R.xml.root_preferences))
                 .commit();
+        getSupportFragmentManager().addOnBackStackChangedListener(this::syncActionBar);
 
         ensureNotificationPermission();
 
@@ -108,7 +112,71 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        getMenuInflater().inflate(R.menu.main, menu);
+        return true;
+    }
+
+    @Override
+    public boolean onPrepareOptionsMenu(Menu menu) {
+        // The gear is the way *into* Configuration; hide it once we are already there.
+        menu.findItem(R.id.action_configure).setVisible(!inConfiguration());
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == R.id.action_configure) {
+            getSupportFragmentManager()
+                    .beginTransaction()
+                    .replace(R.id.settings, SettingsFragment.create(R.xml.config_preferences))
+                    .addToBackStack(null)
+                    .commit();
+            return true;
+        }
+        if (item.getItemId() == android.R.id.home) {
+            getSupportFragmentManager().popBackStack();
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    private boolean inConfiguration() {
+        return getSupportFragmentManager().getBackStackEntryCount() > 0;
+    }
+
+    // Configuration is a second screen hosted by this same activity, so the action bar has to be
+    // driven by hand: app name + gear at the top level, screen title + up arrow inside.
+    private void syncActionBar() {
+        ActionBar bar = getSupportActionBar();
+        if (bar != null) {
+            bar.setDisplayHomeAsUpEnabled(inConfiguration());
+            bar.setTitle(inConfiguration()
+                    ? getString(R.string.title_configuration) : getString(R.string.app_name));
+        }
+        invalidateOptionsMenu();
+    }
+
     public static class SettingsFragment extends PreferenceFragmentCompat {
+
+        // Which preference tree this instance shows: the launch screen (root_preferences) or the
+        // Configuration screen behind the action-bar gear (config_preferences). One fragment class
+        // serves both because the import logic behind config_file/key_file lives here.
+        private static final String ARG_PREFS_RES = "prefs_res";
+
+        static SettingsFragment create(int prefsRes) {
+            SettingsFragment f = new SettingsFragment();
+            Bundle args = new Bundle();
+            args.putInt(ARG_PREFS_RES, prefsRes);
+            f.setArguments(args);
+            return f;
+        }
+
+        private int prefsRes() {
+            return getArguments() == null
+                    ? R.xml.root_preferences : getArguments().getInt(ARG_PREFS_RES);
+        }
 
         // The profile is chosen with a plain java.io.File browser (see browseForProfile), NOT the
         // Storage Access Framework: SAF proved unreliable on some devices — the folder picker
@@ -134,11 +202,14 @@ public class MainActivity extends AppCompatActivity {
 
         @Override
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
-            setPreferencesFromResource(R.xml.root_preferences, rootKey);
+            setPreferencesFromResource(prefsRes(), rootKey);
 
             // Re-import the profile and key from the previously chosen sources on every launch so
             // edits to them are picked up. Failures here (e.g. the profile file moved, or All-files
-            // access not granted yet) keep the last good copy in place.
+            // access not granted yet) keep the last good copy in place. Only the launch screen does
+            // this, so opening Configuration doesn't re-run dropbearconvert on every visit.
+            if (prefsRes() != R.xml.root_preferences) return;
+
             String configPath = prefs().getString("config_path", null);
             if (configPath != null) {
                 File src = new File(configPath);
@@ -146,7 +217,14 @@ public class MainActivity extends AppCompatActivity {
             }
             String keyUri = prefs().getString("key_uri", null);
             if (keyUri != null) importKey(Uri.parse(keyUri), false);
+        }
 
+        // Not onCreatePreferences: the launch screen is only *stopped* while Configuration is on
+        // top of it, so a profile imported there would otherwise leave its run buttons disabled
+        // until the next launch.
+        @Override
+        public void onResume() {
+            super.onResume();
             updateSummaries();
             setRunEnabled(defaultPrf().exists());
         }
@@ -235,9 +313,21 @@ public class MainActivity extends AppCompatActivity {
         }
 
         void setRunEnabled(boolean enabled) {
-            findPreference("run_once").setEnabled(enabled);
-            findPreference("run_background").setEnabled(enabled);
-            findPreference("start_boot").setEnabled(enabled);
+            setEnabled("run_once", enabled);
+            setEnabled("run_background", enabled);
+            setEnabled("start_boot", enabled);
+        }
+
+        // The preference tree is split over two screens, so any given key is absent from one of
+        // them — findPreference returns null there rather than throwing.
+        private void setEnabled(String key, boolean enabled) {
+            Preference p = findPreference(key);
+            if (p != null) p.setEnabled(enabled);
+        }
+
+        private void setSummary(String key, String name, String prompt) {
+            Preference p = findPreference(key);
+            if (p != null) p.setSummary(name != null ? name : prompt);
         }
 
         // A raw-filesystem browser (java.io.File) shown in a dialog, used instead of SAF to pick
@@ -359,12 +449,10 @@ public class MainActivity extends AppCompatActivity {
         }
 
         private void updateSummaries() {
-            String configName = prefs().getString("config_name", null);
-            String keyName = prefs().getString("key_name", null);
-            findPreference("config_file").setSummary(
-                    configName != null ? configName : "Tap to choose a Unison profile (default.prf)");
-            findPreference("key_file").setSummary(
-                    keyName != null ? keyName : "Tap to choose an OpenSSH private key");
+            setSummary("config_file", prefs().getString("config_name", null),
+                    "Tap to choose a Unison profile (default.prf)");
+            setSummary("key_file", prefs().getString("key_name", null),
+                    "Tap to choose an OpenSSH private key");
         }
 
         private String queryName(Uri uri) {
