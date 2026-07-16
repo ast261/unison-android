@@ -86,9 +86,20 @@ public class UnisonService extends Service {
 
     private final OutputServiceBinder binder = new OutputServiceBinder(this);
 
+    private final NetworkReceiver networkReceiver = new NetworkReceiver();
+
     @Override
     public IBinder onBind(Intent intent) {
         return binder;
+    }
+
+    // Registered here rather than in onStartCommand: that runs once per startService() and once
+    // more per START_STICKY restart, so registering there stacked up a receiver per call and
+    // leaked all of them at teardown. onCreate/onDestroy is the one pairing the service gets.
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        registerReceiver(networkReceiver, new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
     }
 
     public int getProcStatus() {
@@ -108,6 +119,7 @@ public class UnisonService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        unregisterReceiver(networkReceiver);
         quit();
     }
 
@@ -158,7 +170,6 @@ public class UnisonService extends Service {
 
         autoRestart = PreferenceManager.getDefaultSharedPreferences(
                 getApplicationContext()).getBoolean("auto_restart", false);
-        registerReceiver(new NetworkReceiver(), new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
 
         Intent notifyIntent = new Intent(this, ControlActivity.class);
         notifyIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK

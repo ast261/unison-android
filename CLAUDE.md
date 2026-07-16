@@ -295,6 +295,22 @@ On a "Lost connection" line and if `auto_restart` is set, a `Timer` retries `rec
 `BootCompletedReceiver` can auto-start the background service on device boot when
 `start_boot` is enabled.
 
+> **`NetworkReceiver` registers in `onCreate`, not `onStartCommand`.** `onStartCommand` is not a
+> once-per-instance callback: it runs once per `startService()` — `MainActivity`, `ControlActivity`
+> and `BootCompletedReceiver` all call it — and again on every `START_STICKY` restart. Registering
+> there stacked up one receiver per start on a single service instance and leaked all of them at
+> teardown (`IntentReceiverLeaked … Are you missing a call to unregisterReceiver()?`). The
+> duplicates were the worse half: each connectivity change ran `onReceive` once *per* registration,
+> and every call does `reconnectTimer.cancel()` then installs a fresh `Timer`, so the reconnect
+> timer got torn down and replaced N times over. `onCreate`/`onDestroy` is the one pairing a
+> `Service` gets exactly once per instance, so registration lives there and `onDestroy`
+> unregisters alongside the `quit()` that reaps unison. Reproduce a regression with
+> `am start-foreground-service -n org.simeon.unison/.UnisonService` three times, then
+> `am stopservice`, and grep logcat for `has leaked IntentReceiver` — 6 lines before the fix, 0
+> after. (Registering `CONNECTIVITY_ACTION` needs no `RECEIVER_(NOT_)EXPORTED` flag despite
+> `targetSdk` 34: the API-34 rule exempts receivers that only listen for protected system
+> broadcasts.)
+
 ## Gotchas specific to this codebase
 
 - Only non-interactive `-batch` unison mode is supported; unison is always invoked with
