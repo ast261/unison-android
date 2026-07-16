@@ -11,9 +11,9 @@ binaries — most of the real work is done by `unison` itself, driven over its s
 
 ## Build / test
 
-Gradle wrapper (Android Gradle Plugin 3.4.1, `compileSdk` 29, `minSdk` 21). Note the build
-still uses `jcenter()`, which is deprecated — expect dependency-resolution friction on a
-fresh machine.
+Gradle wrapper (Gradle 8.14.5, Android Gradle Plugin 8.13.2, `compileSdk` 34, `targetSdk` 34,
+`minSdk` 28). Repositories are `google()` + `mavenCentral()`. `minSdk` is 28 because the bundled
+unison imports API-28 libc symbols — see the ABIs note below; it is not a UI/API constraint.
 
 ```bash
 ./gradlew assembleDebug            # build debug APK -> app/build/outputs/apk/
@@ -75,9 +75,10 @@ interoperated with the existing archive and remote without a version-mismatch or
 > OCaml 5's runtime wants POSIX shared memory, which bionic lacks; it is why `libandroid-shmem.so`
 > must be packaged. Per-function `ac_cv_func_<name>=no` overrides also work but are whack-a-mole.
 >
-> **This pins the app to API 28.** The binary imports API-28 symbols and cannot link on
-> Android < 9, so `minSdkVersion 21` in `build.gradle` now overstates real support on API 21–27
-> devices (the app installs, then unison fails to start).
+> **This pins the app to API 28**, and is why `minSdkVersion` is 28 rather than the 21 that the
+> arm64-only ABI would otherwise imply. The binary imports API-28 symbols and cannot link on
+> Android < 9; before the bump the manifest let it install on API 21–27, where unison then failed
+> to start. If you ever rebuild against a lower `--target`, `minSdk` can drop back accordingly.
 
 **16 KB pages — fixed.** Termux's current toolchain emits 16 KB-aligned LOAD segments by
 default, so no `max-page-size` flags are needed. Verify with

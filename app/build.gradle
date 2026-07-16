@@ -13,7 +13,9 @@ android {
     compileSdk 34
     defaultConfig {
         applicationId 'org.simeon.unison'
-        minSdkVersion 21
+        // 28, not lower: the bundled unison imports API-28 libc symbols (getentropy,
+        // getlogin_r) and cannot link on Android < 9. See CLAUDE.md.
+        minSdkVersion 28
         targetSdkVersion 34
         versionCode 1
         versionName "0.9"
