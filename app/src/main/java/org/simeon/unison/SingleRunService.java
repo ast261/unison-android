@@ -65,7 +65,9 @@ public class SingleRunService extends Service {
             proc = Runtime.getRuntime().exec(
                     new String[]{"./unison", "default", "-batch", "-ignorelocks", "-sshargs", "-y -i .ssh/dbr_key",
                                  "-perms", "0", "-dontchmod"},
-                    new String[]{"HOME=" + getFilesDir(), "PATH=" + getFilesDir(), "LD_LIBRARY_PATH=" + getFilesDir() + "/lib"},
+                    // bundled .so live in nativeLibraryDir, the only app-owned dir SELinux lets us map PROT_EXEC
+                    new String[]{"HOME=" + getFilesDir(), "PATH=" + getFilesDir(),
+                                 "LD_LIBRARY_PATH=" + getApplicationInfo().nativeLibraryDir},
                     getFilesDir());
             Util.drain(proc.getInputStream());  // discard stdout so its pipe can't fill and hang unison
             BufferedReader errRead = new BufferedReader(new InputStreamReader(proc.getErrorStream()));

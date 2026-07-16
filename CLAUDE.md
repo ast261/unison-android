@@ -30,11 +30,14 @@ suite yet.
 ## Architecture
 
 ### Native binaries and the runtime layout
-The executables `unison`, `ssh`, `dropbearconvert` are prebuilt binaries, not built here. They
-ship as **native libraries** in `app/src/main/jniLibs/arm64-v8a/` — named `libunison.so`,
-`libssh.so`, `libdropbearconvert.so` — so that Android extracts them into the app's
+The executables `unison`, `unison-fsmonitor`, `ssh`, `dropbearconvert` are prebuilt binaries,
+not built here. They ship as **native libraries** in `app/src/main/jniLibs/arm64-v8a/` — named
+`libunison.so`, `libssh.so`, `libdropbearconvert.so` — so that Android extracts them into the app's
 `nativeLibraryDir`, the one app-owned location that is allowed to be `exec`'d on Android 10+
-(see the W^X note below). `android:extractNativeLibs="true"` (+ `useLegacyPackaging` in
+(see the W^X note below). Two more `.so` ride along: `libunison-fsmonitor.so` (packaged but
+inert — see below) and `libandroid-shmem.so`, which unlike the others is a *real* shared
+library rather than a disguised executable — `unison` pulls it in via `DT_NEEDED` at startup,
+so it is never symlinked and never exec'd. `android:extractNativeLibs="true"` (+ `useLegacyPackaging` in
 `build.gradle`) forces them onto disk, and `keepDebugSymbols` stops AGP from trying to strip
 them. On launch `MainActivity.linkBinary()` symlinks each into `getFilesDir()` under its plain
 name (`unison` → `nativeLibraryDir/libunison.so`, etc.) and creates `.unison/` and `.ssh/`
@@ -43,31 +46,72 @@ under `filesDir`. The symlinks let the rest of the app keep invoking `./unison`,
 resolves to the executable file in `nativeLibraryDir`. Symlinks are recreated every launch
 because `nativeLibraryDir` can change across app updates.
 
-**ABIs / fsmonitor.** All binaries are now **aarch64 (`arm64-v8a`)**, which is why `minSdk` is
-21 — ARM64 devices only exist from API 21 (Android 5.0) up. `unison` is a **Termux** aarch64
-build (unison 2.53.5, dynamically linked against `libc`/`libm`/`libdl`; its ELF `RUNPATH`
-still points at `/data/data/com.termux/files/usr/lib`, which is how you can tell). To
-regenerate it, `pkg install unison` in Termux (or rebuild from source there). **16 KB pages:**
-this binary's LOAD segments are only 4 KB-aligned, so it is *not* compatible with 16 KB-page
-devices (Android 15+); a replacement must be relinked with
-`-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` (current Termux packages are
-already 16 KB-aligned). Verify with `readelf -lW app/src/main/jniLibs/arm64-v8a/libunison.so`
-— every `LOAD` line should show `Align 0x4000`. `ssh` (Dropbear `dbclient`) and
+**ABIs.** All binaries are **aarch64 (`arm64-v8a`)**. `unison` and `unison-fsmonitor` are
+**Termux** aarch64 builds (unison 2.54.0, OCaml 5.5.0), dynamically linked against
+`libc`/`libm`/`libdl`/`liblog`/`libc++` **and `libandroid-shmem`**; their ELF `RUNPATH` still
+points at `/data/data/com.termux/files/usr/lib`, which is how you can tell. That `RUNPATH` is
+dead inside this app but harmless — bionic searches `LD_LIBRARY_PATH` first. Verified 2026-07-16
+on Android 16 / SDK 36: a full sync against a `socket://` root ran clean on 2.54.0, and 2.54.0
+interoperated with the existing archive and remote without a version-mismatch or rescan.
+
+> **Rebuilding unison requires building OCaml first.** `pkg install ocaml` does **not** work —
+> OCaml sits in termux-packages' `disabled-packages/`. In Termux:
+>
+> ```bash
+> pkg install libandroid-shmem
+> # in the OCaml source tree (5.5.0 known good):
+> ./configure --prefix=$PREFIX --disable-warn-error --without-afl \
+>   CFLAGS="--target=aarch64-linux-android28" \
+>   LDFLAGS="--target=aarch64-linux-android28 -landroid-shmem"
+> make && make install
+> # then build unison in its src/, and copy src/unison + src/unison-fsmonitor here
+> ```
+>
+> `--target=…android28` is the non-obvious bit. Termux's clang defaults to
+> `__ANDROID_MIN_SDK_VERSION__=24`, but configure's link probes resolve against the *device's*
+> real libc (API 28+), so `getentropy`/`getlogin_r` probe as **present** while the API-24 headers
+> don't **declare** them — each fails with `call to undeclared function`, a hard error since
+> clang 16. Targeting 28 makes probes and headers agree. `-landroid-shmem` is required because
+> OCaml 5's runtime wants POSIX shared memory, which bionic lacks; it is why `libandroid-shmem.so`
+> must be packaged. Per-function `ac_cv_func_<name>=no` overrides also work but are whack-a-mole.
+>
+> **This pins the app to API 28.** The binary imports API-28 symbols and cannot link on
+> Android < 9, so `minSdkVersion 21` in `build.gradle` now overstates real support on API 21–27
+> devices (the app installs, then unison fails to start).
+
+**16 KB pages — fixed.** Termux's current toolchain emits 16 KB-aligned LOAD segments by
+default, so no `max-page-size` flags are needed. Verify with
+`readelf -lW app/src/main/jniLibs/arm64-v8a/*.so` — every `LOAD` must show `Align 0x4000`
+(16 KB) or coarser. The pre-2.54 unison shipped `0x1000` (4 KB) and was *not* usable on
+16 KB-page devices (Android 15+); 2.54.0 shows `0x4000`, as does `libandroid-shmem.so`, and the
+Dropbear pair shows `0x10000` (64 KB) — coarser, so they always satisfied the requirement.
+
+**Dropbear.** `ssh` (Dropbear `dbclient`) and
 `dropbearconvert` are the **statically-linked** Dropbear 2019.78 aarch64 builds from
 static-binaries.gitlab.io/dropbear — being static, they need no `/system/bin/linker64` or
 `LD_LIBRARY_PATH`. They are now packaged as jniLibs, so AGP *does* apply ABI filtering (the
 APK is `arm64-v8a`-only); a wrong-arch binary would still only fail at runtime with an
 exec/format error.
 
-There is **no `unison-fsmonitor`** binary — it was removed (no matching aarch64 build exists
-yet). Because of that, `UnisonService` no longer passes `-repeat watch` (see below); real-time
-watch mode is disabled until an aarch64 `unison-fsmonitor` is built and re-added to
-`jniLibs/` (as `libunison-fsmonitor.so`), the `linkBinary` calls, and the unison invocation.
+**`unison-fsmonitor` ships but is inert.** `libunison-fsmonitor.so` is packaged and extracted,
+but nothing symlinks it, so unison can't find `unison-fsmonitor` on `PATH`, and `UnisonService`
+doesn't pass `-repeat watch`. Enabling real-time watch mode needs both — a
+`linkBinary("libunison-fsmonitor.so", "unison-fsmonitor")` call *and* the invocation change —
+and turns each background run from a single pass into a persistent watch loop, so it is a
+behavioural change, not just a wiring one.
 
 Everything runs via `Runtime.getRuntime().exec(...)` with a hand-built environment
-(`HOME`/`PATH`/`LD_LIBRARY_PATH` all pointing at `filesDir`) and `filesDir` as the working
-directory. This is why the binaries are invoked as `./unison`, keys live at `.ssh/dbr_key`,
-etc. — all paths are relative to `filesDir`.
+(`HOME`/`PATH` pointing at `filesDir`, `LD_LIBRARY_PATH` at `nativeLibraryDir`) and `filesDir`
+as the working directory. This is why the binaries are invoked as `./unison`, keys live at
+`.ssh/dbr_key`, etc. — all paths are relative to `filesDir`.
+
+> **`LD_LIBRARY_PATH` must be `nativeLibraryDir`.** It used to point at `filesDir + "/lib"` — a
+> directory that never existed, harmless only because the old 2.53.5 binary needed nothing
+> outside `/system/lib64`. The 2.54.0 binary needs `libandroid-shmem.so`, which lives in
+> `nativeLibraryDir`, so the stale value now fails hard and early:
+> `CANNOT LINK EXECUTABLE … library "libandroid-shmem.so" not found: needed by main executable`.
+> Pointing it at `nativeLibraryDir` is also the only W^X-legal option: a `.so` in `filesDir`
+> couldn't be mapped `PROT_EXEC` any more than a binary there could be exec'd.
 
 > **W^X: why the binaries live in `nativeLibraryDir`, not `filesDir`.** On **Android 10+ (API
 > 29+)** with `targetSdk >= 29`, SELinux runs the app in the `untrusted_app` domain, which has
@@ -77,7 +121,13 @@ etc. — all paths are relative to `filesDir`.
 > `nativeLibraryDir` (via the `filesDir` symlinks) fixes this — verified on Android 16 / SDK 36:
 > `unison` now execs and runs. Note `exec` of a symlink *in* `filesDir` is allowed because
 > SELinux checks the resolved target's context (`nativeLibraryDir`, exec-allowed), not the
-> symlink. The 16 KB-page alignment issue above is still separate and unfixed.
+> symlink.
+>
+> **Linker namespaces — why `libc++.so` resolves.** The *app* process is namespace-restricted
+> (`nativeloader` confines it to the public NDK libraries), but an `exec`'d process gets a fresh,
+> unrestricted linker, so `unison` links `/system/lib64/libc++.so` even though it is not a public
+> library and `System.loadLibrary` would refuse it. This is the same reason Termux's own binaries
+> work. Verified on Android 16 / SDK 36.
 
 ### Config flow (MainActivity.SettingsFragment)
 The user configures two things — `config_file` (the Unison profile) and `key_file` (an OpenSSH
@@ -163,16 +213,17 @@ is even reached. (The legacy `READ/WRITE_EXTERNAL_STORAGE` are not used.)
 ### Two run modes (both are `Service`s that exec unison)
 Both exec `./unison default -batch ...` — the `default` positional arg names the profile so
 unison loads `.unison/default.prf`. This is **required**: older unison auto-loaded `default.prf`
-when invoked with no profile name, but the current Termux unison (2.53.5) only does so with *no
+when invoked with no profile name, but the current Termux unison (2.54.0) only does so with *no
 arguments at all*; passing option flags (`-batch`, `-sshargs`, …) without a profile name made it
 print `Usage: unison [options]` and exit. Keep the profile name in both invocation arrays.
 - **`SingleRunService`** — one-shot sync. Runs `unison default -batch ...` once, streams output,
   then `stopSelf()`. Bound by `ServiceOutputActivity` (launched with `background=false`).
 - **`UnisonService`** — persistent background sync. Runs as a `startForeground` service with a
   status notification, and is `START_STICKY`. Supports pause/resume (SIGSTOP/SIGCONT via
-  `kill`), and auto-reconnect on lost connection. It used to add `-repeat watch`, but that was
-  removed with `unison-fsmonitor`; each process start is now a single sync pass, and
-  persistence relies on the reconnect/`START_STICKY` restart logic.
+  `kill`), and auto-reconnect on lost connection. It used to add `-repeat watch`, dropped when
+  `unison-fsmonitor` went missing; each process start is now a single sync pass, and
+  persistence relies on the reconnect/`START_STICKY` restart logic. The fsmonitor binary is
+  packaged again but still unwired (see above), so this has not changed.
 
 `MainActivity` checks `Util.isServiceRunning(UnisonService.class)` at startup and, if the
 background service is already live, routes straight to `ControlActivity` instead of the
