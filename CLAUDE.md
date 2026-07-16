@@ -165,6 +165,23 @@ as the working directory. This is why the binaries are invoked as `./unison`, ke
 > effect nil. **Not** caused by this app: the identical denial fires for Termux's own unison
 > (`app=com.termux.boot`), so it is inherent to unison on Android.
 
+> **The `ashmem` "Pinning is deprecated" error is not ours either — don't chase it.**
+>
+> ```
+> E ashmem  : Pinning is deprecated since Android Q. Please use trim or other methods.
+> ```
+> Tempting to blame `libandroid-shmem.so`, since it is the only bundled lib that touches ashmem
+> (`/dev/ashmem`, `ashmem_create_region`, raw `ioctl`). It isn't. Measured 2026-07-16 on Android 16
+> / SDK 36: the line is emitted **once at process start**, from the *app's own* pid, immediately
+> after `AppCompatDelegate` init and **before any unison process exists** — and a full sync adds
+> **no** further ashmem lines. The clincher is that `com.android.settings` logs the identical line
+> on launch, with this app force-stopped.
+>
+> The tag is libcutils' `ashmem-dev.cpp`, whose `ashmem_pin_region()` on Q+ logs this once per
+> process (a static guard) and rejects the call, memfd having replaced pinning. Framework startup
+> code calls it in every app process; its `E` severity is the only reason it looks alarming. There
+> is nothing in this app to change.
+
 ### Config flow (MainActivity.SettingsFragment)
 `MainActivity` shows two preference screens, both hosted in **`res/layout/main_activity.xml`** and
 both served by `SettingsFragment` — which one it inflates comes from the `prefs_res` fragment
