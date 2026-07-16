@@ -33,7 +33,7 @@ Two permissions matter. On Android 11+ the app needs **All-files access**, becau
 * Symlinks on remote host will cause (non-fatal) errors due to the fact that Android's external storage does not support them. It is recommended to manually add such paths to ignore list in profile.
 * Timestamps in status and logs do not respect Android's timezone. (Will probably need to be fixed by modifying binary as opposed to app.)
 * Only the single profile you select is imported, so `include` directives that pull in sibling profiles do not work. Use one self-contained profile.
-* Roots inside another app's private storage (for example Termux's `/data/data/com.termux/files/home/...`) are not reachable, All-files access notwithstanding. Shared storage such as `/storage/emulated/0` works.
+* Roots inside another app's private storage are not reachable, All-files access notwithstanding. Shared storage such as `/storage/emulated/0` works.
 * See [todo](todo.md).
 
 
@@ -56,6 +56,3 @@ because bionic has no POSIX shared memory; and the statically-linked Dropbear 20
 Status icons provided by [https://icons8.com/](https://icons8.com/). The action-bar gear is from
 [Material Symbols](https://fonts.google.com/icons), licensed Apache 2.0.
 
-## Contribute
-
-Contributions are welcome.
