@@ -16,6 +16,9 @@ import android.system.Os;
 import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.View;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -26,11 +29,14 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -90,7 +96,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        setContentView(R.layout.settings_activity);
+        setContentView(R.layout.main_activity);
         getSupportFragmentManager()
                 .beginTransaction()
                 .replace(R.id.settings, SettingsFragment.create(R.xml.root_preferences))
@@ -110,6 +116,39 @@ public class MainActivity extends AppCompatActivity {
                 f.mkdir();
             }
         }
+    }
+
+    // Read fresh each time the screen is shown rather than once in onCreate: a sync started from
+    // here appends to the log while the activity is stopped, and Configuration is a fragment on
+    // top of this same activity, so returning from it comes back through onResume too.
+    @Override
+    protected void onResume() {
+        super.onResume();
+        loadLog();
+    }
+
+    private void loadLog() {
+        TextView text = findViewById(R.id.log_text);
+        if (text == null) return;   // routed to ControlActivity in onCreate; no layout was set
+
+        File log = new File(getFilesDir(), "unison.log");
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader reader =
+                     new BufferedReader(new InputStreamReader(new FileInputStream(log)))) {
+            String line;
+            while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+        }
+        catch (FileNotFoundException e) {
+            sb.append(getString(R.string.log_empty));
+        }
+        catch (IOException e) {
+            Log.e("Unison", "Could not read " + log + ": " + e.getMessage());
+        }
+        text.setText(sb.toString());
+
+        // The tail is the interesting end, and it is what "View log file" used to land on.
+        ScrollView scroll = findViewById(R.id.log_scroll);
+        scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
     }
 
     @Override
@@ -147,7 +186,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // Configuration is a second screen hosted by this same activity, so the action bar has to be
-    // driven by hand: app name + gear at the top level, screen title + up arrow inside.
+    // driven by hand: app name + gear at the top level, screen title + up arrow inside. The log is
+    // hidden there for the same reason — it is a sibling of the fragment container, not inside it,
+    // so replacing the fragment would otherwise leave the log sitting under the Configuration
+    // rows. With it gone the preference list is the only weighted child and takes the screen.
     private void syncActionBar() {
         ActionBar bar = getSupportActionBar();
         if (bar != null) {
@@ -156,6 +198,11 @@ public class MainActivity extends AppCompatActivity {
                     ? getString(R.string.title_configuration) : getString(R.string.app_name));
         }
         invalidateOptionsMenu();
+
+        int logVisibility = inConfiguration() ? View.GONE : View.VISIBLE;
+        findViewById(R.id.log_divider).setVisibility(logVisibility);
+        findViewById(R.id.log_header).setVisibility(logVisibility);
+        findViewById(R.id.log_scroll).setVisibility(logVisibility);
     }
 
     public static class SettingsFragment extends PreferenceFragmentCompat {
@@ -255,10 +302,6 @@ public class MainActivity extends AppCompatActivity {
                     if (!ensureAllFilesAccess()) break;
                     getActivity().startService(new Intent(getActivity(), UnisonService.class));
                     getActivity().finish();
-                    break;
-                case "log":
-                    startActivity(new Intent(getActivity(), FileViewActivity.class).
-                            putExtra("file", getActivity().getFilesDir() + "/unison.log"));
                     break;
             }
 

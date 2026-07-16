@@ -15,7 +15,8 @@
   -->
 
 <!-- MainActivity's launch screen. The profile and ssh key live on a separate screen
-     (config_preferences.xml), reached from the gear in the action bar. -->
+     (config_preferences.xml), reached from the gear in the action bar. The log is not a preference
+     at all any more: MainActivity renders it below this list, in main_activity.xml. -->
 <androidx.preference.PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <PreferenceCategory app:title="Main">
@@ -29,14 +30,6 @@
             app:key="run_background"
             app:title="Start Unison in background"
             app:summary="Synchronize and continue to monitor file system" />
-
-    </PreferenceCategory>
-
-    <PreferenceCategory app:title="Help">
-
-        <Preference
-            app:key="log"
-            app:title="View log file" />
 
     </PreferenceCategory>
 

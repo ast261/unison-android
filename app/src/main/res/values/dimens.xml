@@ -2,4 +2,7 @@
     <dimen name="app_bar_height">180dp</dimen>
     <dimen name="fab_margin">16dp</dimen>
     <dimen name="text_margin">16dp</dimen>
+    <!-- Where preference titles and category headers start: preference_material.xml's 16dp
+         padding plus its 56dp icon frame. Used to line the log header up with them. -->
+    <dimen name="preference_keyline">72dp</dimen>
 </resources>

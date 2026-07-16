@@ -166,16 +166,29 @@ as the working directory. This is why the binaries are invoked as `./unison`, ke
 > (`app=com.termux.boot`), so it is inherent to unison on Android.
 
 ### Config flow (MainActivity.SettingsFragment)
-`MainActivity` shows two preference screens, both hosted in `settings_activity.xml` and both served
-by `SettingsFragment` — which one it inflates comes from the `prefs_res` fragment argument
-(`SettingsFragment.create()`), because the import logic behind the two config keys lives in that
-class and is not worth duplicating into a second fragment:
-- **launch screen** (`res/xml/root_preferences.xml`) — the `Main` and `Help` categories.
-- **Configuration** (`res/xml/config_preferences.xml`) — `config_file` + `key_file`, reached from
-  the gear in the action bar (`res/menu/main.xml`), pushed onto the fragment back stack. It is not
-  a separate `Activity`, so the action bar is driven by hand from an `OnBackStackChangedListener`
-  (`syncActionBar`): title and up-arrow follow the back stack, and `onPrepareOptionsMenu` hides the
-  gear once you are already on the screen it leads to.
+`MainActivity` shows two preference screens, both hosted in **`res/layout/main_activity.xml`** and
+both served by `SettingsFragment` — which one it inflates comes from the `prefs_res` fragment
+argument (`SettingsFragment.create()`), because the import logic behind the two config keys lives
+in that class and is not worth duplicating into a second fragment:
+- **launch screen** (`res/xml/root_preferences.xml`) — just the `Main` category (the two run
+  buttons). Below it, `main_activity.xml` renders the **log inline** (`loadLog`, refreshed from
+  `onResume`), where a `Help` category with a "View log file" row used to be. `FileViewActivity`
+  is still how `ControlActivity` shows the log; `MainActivity` no longer uses it.
+- **Configuration** (`res/xml/config_preferences.xml`) — `config_file`, `key_file`, `start_boot`,
+  reached from the gear in the action bar (`res/menu/main.xml`), pushed onto the fragment back
+  stack. It is not a separate `Activity`, so the action bar is driven by hand from an
+  `OnBackStackChangedListener` (`syncActionBar`): title and up-arrow follow the back stack, and
+  `onPrepareOptionsMenu` hides the gear once you are already on the screen it leads to. The same
+  listener hides the log, which is a *sibling* of the fragment container rather than inside it and
+  would otherwise sit under the Configuration rows.
+
+> **The preference list cannot be `wrap_content`.** `main_activity.xml` splits the list and the log
+> by `layout_weight` (1:3) rather than letting the list size to its content, because androidx's
+> `preference_list_fragment.xml` puts its `RecyclerView` in a `0dp`/`layout_weight=1`
+> `LinearLayout`. A weighted child of an `AT_MOST` parent gets `delta = 0` and resolves to **zero
+> height**, so a `wrap_content` host makes the preferences disappear entirely — a blank screen, not
+> a layout glitch. This is also why hiding the log with `View.GONE` is enough to give the list the
+> full screen: it is then the only weighted child.
 
 Because the tree is split, **a given key exists on only one screen** and `findPreference` returns
 null on the other — hence the `setEnabled`/`setSummary` null-guard helpers. For the same reason
@@ -363,11 +376,12 @@ On a "Lost connection" line and if `auto_restart` is set, a `Timer` retries `rec
 - `Util.getProcessPid()` reads the private `pid` field of `java.lang.Process` via reflection
   — a documented hack, needed for the pause/resume SIGSTOP/SIGCONT feature.
 - Preference keys are the contract between UI and logic, matched by string in the activities. They
-  are spread over three XML files: `res/xml/root_preferences.xml` (`run_once`, `run_background`,
-  `log`), `res/xml/config_preferences.xml` (`config_file`, `key_file`, `start_boot`) and
-  `res/xml/control.xml` (`auto_restart`, plus the service controls) — the last being
-  `ControlActivity`'s screen, which has its own `SettingsFragment` and shares only the
-  `settings_activity.xml` layout. The app no longer links out to the author's e-mail or the GitHub
-  page from anywhere, so there is no `R.string.email`/`R.string.website`.
+  are spread over three XML files: `res/xml/root_preferences.xml` (`run_once`, `run_background`),
+  `res/xml/config_preferences.xml` (`config_file`, `key_file`, `start_boot`) and
+  `res/xml/control.xml` (`auto_restart`, `log`, plus the service controls) — the last being
+  `ControlActivity`'s screen, which has its own `SettingsFragment` and is now the only user of the
+  `settings_activity.xml` layout. `log` is a *preference* only there; `MainActivity` renders the
+  log itself. The app no longer links out to the author's e-mail or the GitHub page from anywhere,
+  so there is no `R.string.email`/`R.string.website`.
 - `todo.md` tracks the author's known issues (safer service code, profile reload on restart,
   better status messages); worth consulting before larger refactors.
