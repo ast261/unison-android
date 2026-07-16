@@ -42,16 +42,27 @@ public final class Util {
     // Shared notification channel for the foreground sync services. Android 8+ (API 26)
     // rejects foreground-service notifications that have no channel ("Bad notification for
     // startForeground"), so both services must post through this channel.
-    public static final String NOTIFY_CHANNEL_ID = "unison_sync";
+    // v2: the original "unison_sync" channel was IMPORTANCE_LOW, which makes the notification
+    // silent — and since Android 11 silent notifications are kept out of the status bar, so the
+    // sync status icon was never visible. A channel's importance is locked once created, so
+    // raising it needs a new id. DEFAULT restores the icon; the sound is cleared instead, since
+    // processEvent() re-notifies on every status change and each one would otherwise chime.
+    public static final String NOTIFY_CHANNEL_ID = "unison_sync_v2";
 
     public static void ensureNotificationChannel(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
             return;
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm.getNotificationChannel(NOTIFY_CHANNEL_ID) == null) {
-            nm.createNotificationChannel(new NotificationChannel(
-                    NOTIFY_CHANNEL_ID, "Unison sync", NotificationManager.IMPORTANCE_LOW));
+            NotificationChannel channel = new NotificationChannel(
+                    NOTIFY_CHANNEL_ID, "Unison sync", NotificationManager.IMPORTANCE_DEFAULT);
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            nm.createNotificationChannel(channel);
         }
+        // Drop the v1 channel so upgrades don't show a stale, unused "Unison sync" entry in the
+        // system notification settings. No-op once it's gone.
+        nm.deleteNotificationChannel("unison_sync");
     }
 
     public static boolean isServiceRunning(Context context, Class<?> cls) {

@@ -1,7 +1,9 @@
 package org.simeon.unison;
 
+import android.Manifest;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -32,6 +34,24 @@ import java.util.Collections;
 import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
+
+    // POST_NOTIFICATIONS is a runtime permission on Android 13+, and the notification is the only
+    // place the sync status (icon + state text) is ever shown. Ungranted, notify() calls are
+    // enqueued and silently dropped — the service runs on with no visible sign of it.
+    private final ActivityResultLauncher<String> requestNotifications =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (!granted) {
+                    Toast.makeText(this, "Without notification access the sync status icon "
+                            + "will not be shown", Toast.LENGTH_LONG).show();
+                }
+            });
+
+    private void ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) return;
+        requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS);
+    }
 
     // The unison/unison-fsmonitor/ssh/dropbearconvert executables ship as native libs
     // (jniLibs/arm64-v8a/lib*.so) and are extracted to nativeLibraryDir, which — unlike filesDir
@@ -72,6 +92,8 @@ public class MainActivity extends AppCompatActivity {
                 .beginTransaction()
                 .replace(R.id.settings, new SettingsFragment())
                 .commit();
+
+        ensureNotificationPermission();
 
         linkBinary("libunison.so", "unison");
         linkBinary("libunison-fsmonitor.so", "unison-fsmonitor");

@@ -287,6 +287,33 @@ sync1,warning,error,disconnected}.png`), and push per-file changes onto `recentC
 (shown by `RecentFilesActivity`). Because state is inferred from parsing English log strings,
 changes to unison's output wording will silently break status detection.
 
+> **Two things gate that icon ever being seen — both were broken.** The notification is the only
+> place the sync status is displayed, and on a modern device it showed *nothing at all*. Diagnosed
+> and fixed 2026-07-16 on Android 16 / SDK 36.
+>
+> 1. **`POST_NOTIFICATIONS` must be declared *and* requested.** It is a runtime permission on
+>    Android 13+ (API 33). The manifest didn't list it and nothing asked for it, so every
+>    `notify()` was **enqueued and silently dropped** — the service ran on with no visible sign.
+>    The tell is in `dumpsys notification --noredact`: `AggregatedStats{key='org.simeon.unison',
+>    numEnqueuedByApp=81, numPostedByApp=0}`. `MainActivity.ensureNotificationPermission()` now
+>    requests it. Note you **cannot** work around this with
+>    `cmd appops set … POST_NOTIFICATION allow`: the *Uid mode* stays `ignore` because it is
+>    derived from the (undeclared) permission, and it overrides the package-level mode.
+> 2. **The channel must be `IMPORTANCE_DEFAULT`, not `IMPORTANCE_LOW`.** `LOW` makes the
+>    notification *silent*, and since Android 11 silent notifications are kept **out of the status
+>    bar** — they only appear in the shade's "Silent" group. That alone made all six status
+>    drawables invisible. A channel's importance is **locked once created**, so raising it required
+>    a new id (`unison_sync` → **`unison_sync_v2`**, old one deleted); editing the importance in
+>    place would have been a no-op on existing installs. The channel clears sound/vibration
+>    instead, because `processEvent()` re-notifies on *every* status change and `DEFAULT` would
+>    otherwise chime each time.
+>
+> Verify with a real screenshot (`adb exec-out screencap -p`), not a green build: `wait.png` is a
+> cloud-with-clock glyph that appears next to the clock. `dumpsys` proving a `NotificationRecord`
+> exists is **not** sufficient — with `IMPORTANCE_LOW` the record is posted and the status bar
+> still stays empty. Beware the `⊙` USB-debugging icon sitting next to it; it is not this app's.
+> Foreground-service notifications are also deferred ~10 s on Android 12+, so wait before judging.
+
 ### Reconnection (UnisonService)
 On a "Lost connection" line and if `auto_restart` is set, a `Timer` retries `reconnect()`
 (initial 1s, then every 10s), which only actually restarts unison once
