@@ -24,8 +24,12 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <!-- configChanges: a single run streams into this activity's log view over a service
+             binding, and a rotation-triggered recreate would drop the binding and orphan the
+             running unison. ServiceOutputActivity does the same for the same reason. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

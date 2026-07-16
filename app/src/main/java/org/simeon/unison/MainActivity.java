@@ -1,7 +1,10 @@
 package org.simeon.unison;
 
 import android.Manifest;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -9,6 +12,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.IBinder;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.system.ErrnoException;
@@ -120,17 +124,22 @@ public class MainActivity extends AppCompatActivity {
 
     // Read fresh each time the screen is shown rather than once in onCreate: a sync started from
     // here appends to the log while the activity is stopped, and Configuration is a fragment on
-    // top of this same activity, so returning from it comes back through onResume too.
+    // top of this same activity, so returning from it comes back through onResume too. A live run
+    // owns the view while it is bound, so don't overwrite it with the file.
     @Override
     protected void onResume() {
         super.onResume();
-        loadLog();
+        if (binder == null) loadLog();
     }
 
     private void loadLog() {
-        TextView text = findViewById(R.id.log_text);
-        if (text == null) return;   // routed to ControlActivity in onCreate; no layout was set
+        if (findViewById(R.id.log_text) == null) return;  // routed to ControlActivity; no layout
+        String log = readLog();
+        showLog(log != null ? log : getString(R.string.log_empty));
+    }
 
+    // null when there is no log file yet — the normal state before the first sync, not an error.
+    private String readLog() {
         File log = new File(getFilesDir(), "unison.log");
         StringBuilder sb = new StringBuilder();
         try (BufferedReader reader =
@@ -139,17 +148,92 @@ public class MainActivity extends AppCompatActivity {
             while ((line = reader.readLine()) != null) sb.append(line).append('\n');
         }
         catch (FileNotFoundException e) {
-            sb.append(getString(R.string.log_empty));
+            return null;
         }
         catch (IOException e) {
             Log.e("Unison", "Could not read " + log + ": " + e.getMessage());
         }
-        text.setText(sb.toString());
+        return sb.toString();
+    }
 
+    private void showLog(String text) {
+        ((TextView) findViewById(R.id.log_text)).setText(text);
         // The tail is the interesting end, and it is what "View log file" used to land on.
         ScrollView scroll = findViewById(R.id.log_scroll);
         scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
     }
+
+    private OutputServiceBinder binder;
+
+    private boolean bound;
+
+    // What the log held before the current run started. The service writes each line to unison.log
+    // *and* broadcasts it, so the run's own output would appear twice if this were re-read from the
+    // file mid-run. Snapshotting before binding avoids that without any racing against the writer.
+    private String logPrefix = "";
+
+    // "Start Unison" used to hand off to ServiceOutputActivity and finish this one; the run now
+    // streams into the log below the buttons instead.
+    //
+    // Binding *is* the trigger: SingleRunService starts unison from onBind, not onStartCommand, so
+    // BIND_AUTO_CREATE both creates the service and begins the sync. onBind runs once per service
+    // instance, so tapping again during a run rebinds without starting a second unison.
+    void startSingleRun() {
+        if (bound) return;   // a run is already streaming into the log
+        String log = readLog();
+        logPrefix = log != null ? log : "";
+        bound = bindService(new Intent(this, SingleRunService.class), connection,
+                Context.BIND_AUTO_CREATE);
+    }
+
+    // Let go of the service. Staying bound to a finished run would keep the spent instance alive,
+    // and since onBind is what starts unison and only runs once per instance, the next tap would
+    // silently do nothing at all.
+    private void releaseRun() {
+        if (!bound) return;
+        if (binder != null) binder.removeListener(outputListener);
+        unbindService(connection);
+        bound = false;
+        binder = null;
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        releaseRun();
+    }
+
+    private final ServiceConnection connection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            binder = (OutputServiceBinder) service;
+            binder.addListener(outputListener);
+            showLog(logPrefix + binder.getBuffer());
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            binder = null;
+        }
+    };
+
+    private final OutputServiceListener outputListener = new OutputServiceListener() {
+        @Override
+        public void onOutputUpdate() {
+            runOnUiThread(() -> showLog(logPrefix + binder.getBuffer()));
+        }
+
+        // SingleRunService broadcasts this once, when the run is over.
+        @Override
+        public void onStatusChange() {
+            runOnUiThread(() -> {
+                releaseRun();
+                // The file is the fuller record: it carries the "---- unison started ----" header,
+                // which openLog writes but never broadcasts.
+                loadLog();
+            });
+        }
+    };
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
@@ -294,9 +378,7 @@ public class MainActivity extends AppCompatActivity {
                     break;
                 case "run_once":
                     if (!ensureAllFilesAccess()) break;
-                    startActivity(new Intent(getActivity(), ServiceOutputActivity.class).
-                            putExtra("background", false));
-                    getActivity().finish();
+                    ((MainActivity) requireActivity()).startSingleRun();
                     break;
                 case "run_background":
                     if (!ensureAllFilesAccess()) break;

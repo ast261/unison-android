@@ -284,7 +284,20 @@ when invoked with no profile name, but the current Termux unison (2.54.0) only d
 arguments at all*; passing option flags (`-batch`, `-sshargs`, …) without a profile name made it
 print `Usage: unison [options]` and exit. Keep the profile name in both invocation arrays.
 - **`SingleRunService`** — one-shot sync. Runs `unison default -batch ...` once, streams output,
-  then `stopSelf()`. Bound by `ServiceOutputActivity` (launched with `background=false`).
+  then `stopSelf()`. Bound by `MainActivity` ("Start Unison", which streams the output into its own
+  log view) and still by `ServiceOutputActivity` (`ControlActivity`'s "Status" row, and the
+  service's own notification).
+
+  > **`onBind` is the trigger, not `onStartCommand`.** `SingleRunService.onBind()` is what calls
+  > `startForeground` and spawns the thread that runs unison; `onStartCommand` does nothing. So
+  > `bindService(..., BIND_AUTO_CREATE)` *is* "run now", and **`onBind` fires once per service
+  > instance** — a second bind to a live instance gets the cached `IBinder` back without running
+  > anything. A client must therefore **unbind when the run ends**, or the next request silently
+  > does nothing: the spent instance stays alive (a bound-only service ignores its own `stopSelf`),
+  > so no new instance — and no new sync — is ever created. That end is signalled by the
+  > `binder.broadcastStatus()` the worker thread fires after `startProcess()` returns; `MainActivity`
+  > unbinds on it (`releaseRun`). Verified by counting `Contacting server` lines in `unison.log`
+  > across two consecutive taps: 11 → 12 → 13.
 - **`UnisonService`** — persistent background sync. Runs as a `startForeground` service with a
   status notification, and is `START_STICKY`. Supports pause/resume (SIGSTOP/SIGCONT via
   `kill`), and auto-reconnect on lost connection. Adds **`-repeat watch`**, so one process serves
@@ -307,8 +320,17 @@ to read and discard it on a daemon thread. Skipping that lets the 64 KiB stdout 
 deadlocks unison mid-sync (see the stdout-pipe-deadlock note above). Two channels fan out the
 stderr lines to bound activities via `OutputServiceBinder` / `OutputServiceListener`:
 - `broadcastUpdate(line)` — appends raw output to a shared `StringBuffer`, drives the
-  live text view (`ServiceOutputActivity`).
-- `broadcastStatus()` — signals a status change (icon/state), consumed by `ControlActivity`.
+  live text views (`ServiceOutputActivity`, and `MainActivity`'s inline log during a single run).
+- `broadcastStatus()` — signals a status change (icon/state), consumed by `ControlActivity` for
+  `UnisonService`, and by `MainActivity` for `SingleRunService`, where it fires exactly once to
+  mean *the run is over* (see the `onBind` note above).
+
+> **The inline log shows `logPrefix` + the buffer during a run, not the file.** `startProcess`
+> writes every line to `unison.log` **and** broadcasts it, so re-reading the file mid-run would
+> double each line. `MainActivity` snapshots the file *before* binding (`logPrefix`) and appends the
+> buffer to it, which needs no locking against the writer. The buffer is not a perfect substitute
+> for the file: `Util.openLog`'s `---- unison started ----` header is written but never broadcast,
+> which is why `onStatusChange` re-reads the file once the run ends.
 
 `UnisonService.processEvent()` is the heart of status handling: it matches each stderr line
 against the `statusMsg` substring map (Connected / Looking for changes / Nothing to do /

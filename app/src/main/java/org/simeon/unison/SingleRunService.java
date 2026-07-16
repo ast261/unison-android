@@ -52,6 +52,11 @@ public class SingleRunService extends Service {
         new Thread() {
             public void run() {
                 startProcess();
+                // Tell bound clients the run is over. stopSelf() below cannot actually stop a
+                // bound-only service, so without this a client has no way to know it should let go
+                // — and since onBind (not onStartCommand) is what runs unison, and it fires once
+                // per service instance, nothing would ever start a second sync.
+                binder.broadcastStatus();
                 stopForeground(true);
                 stopSelf();
             }
