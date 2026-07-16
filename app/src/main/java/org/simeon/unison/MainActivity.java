@@ -33,12 +33,12 @@ import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
 
-    // The unison/ssh/dropbearconvert executables ship as native libs (jniLibs/arm64-v8a/
-    // lib*.so) and are extracted to nativeLibraryDir, which — unlike filesDir — is allowed to
-    // be exec'd on Android 10+ (W^X). We symlink them into filesDir under their expected names
-    // so the rest of the app can keep invoking "./unison", "./dropbearconvert", and let unison
-    // find "ssh" via PATH=filesDir. Recreated each launch since nativeLibraryDir can change
-    // across app updates.
+    // The unison/unison-fsmonitor/ssh/dropbearconvert executables ship as native libs
+    // (jniLibs/arm64-v8a/lib*.so) and are extracted to nativeLibraryDir, which — unlike filesDir
+    // — is allowed to be exec'd on Android 10+ (W^X). We symlink them into filesDir under their
+    // expected names so the rest of the app can keep invoking "./unison", "./dropbearconvert",
+    // and let unison find "ssh" and "unison-fsmonitor" via PATH=filesDir. Recreated each launch
+    // since nativeLibraryDir can change across app updates.
     private void linkBinary(String libName, String linkName) {
         File link = new File(getFilesDir(), linkName);
         link.delete();
@@ -74,6 +74,7 @@ public class MainActivity extends AppCompatActivity {
                 .commit();
 
         linkBinary("libunison.so", "unison");
+        linkBinary("libunison-fsmonitor.so", "unison-fsmonitor");
         linkBinary("libssh.so", "ssh");
         linkBinary("libdropbearconvert.so", "dropbearconvert");
 

@@ -32,27 +32,32 @@ suite yet.
 ### Native binaries and the runtime layout
 The executables `unison`, `unison-fsmonitor`, `ssh`, `dropbearconvert` are prebuilt binaries,
 not built here. They ship as **native libraries** in `app/src/main/jniLibs/arm64-v8a/` — named
-`libunison.so`, `libssh.so`, `libdropbearconvert.so` — so that Android extracts them into the app's
+`libunison.so`, `libunison-fsmonitor.so`, `libssh.so`, `libdropbearconvert.so` — so that Android
+extracts them into the app's
 `nativeLibraryDir`, the one app-owned location that is allowed to be `exec`'d on Android 10+
-(see the W^X note below). Two more `.so` ride along: `libunison-fsmonitor.so` (packaged but
-inert — see below) and `libandroid-shmem.so`, which unlike the others is a *real* shared
-library rather than a disguised executable — `unison` pulls it in via `DT_NEEDED` at startup,
-so it is never symlinked and never exec'd. `android:extractNativeLibs="true"` (+ `useLegacyPackaging` in
+(see the W^X note below). `libandroid-shmem.so` rides along too, but unlike the others it is a
+*real* shared library rather than a disguised executable — `unison` and `unison-fsmonitor` pull
+it in via `DT_NEEDED` at startup, so it is never symlinked and never exec'd.
+`android:extractNativeLibs="true"` (+ `useLegacyPackaging` in
 `build.gradle`) forces them onto disk, and `keepDebugSymbols` stops AGP from trying to strip
 them. On launch `MainActivity.linkBinary()` symlinks each into `getFilesDir()` under its plain
 name (`unison` → `nativeLibraryDir/libunison.so`, etc.) and creates `.unison/` and `.ssh/`
 under `filesDir`. The symlinks let the rest of the app keep invoking `./unison`,
-`./dropbearconvert`, and let unison find `ssh` via `PATH=filesDir`, while the actual `exec`
-resolves to the executable file in `nativeLibraryDir`. Symlinks are recreated every launch
-because `nativeLibraryDir` can change across app updates.
+`./dropbearconvert`, and let unison find `ssh` and `unison-fsmonitor` via `PATH=filesDir`, while
+the actual `exec` resolves to the executable file in `nativeLibraryDir`. Symlinks are recreated
+every launch because `nativeLibraryDir` can change across app updates — which is not theoretical:
+the dir name changes on reinstall (observed `~~VqyuTkq15BA2…` → `~~XSi1S8oEOQgA…`), so a
+hardcoded copy of that path — in a symlink *or* in `LD_LIBRARY_PATH` — would break on update.
 
 **ABIs.** All binaries are **aarch64 (`arm64-v8a`)**. `unison` and `unison-fsmonitor` are
-**Termux** aarch64 builds (unison 2.54.0, OCaml 5.5.0), dynamically linked against
-`libc`/`libm`/`libdl`/`liblog`/`libc++` **and `libandroid-shmem`**; their ELF `RUNPATH` still
-points at `/data/data/com.termux/files/usr/lib`, which is how you can tell. That `RUNPATH` is
-dead inside this app but harmless — bionic searches `LD_LIBRARY_PATH` first. Verified 2026-07-16
-on Android 16 / SDK 36: a full sync against a `socket://` root ran clean on 2.54.0, and 2.54.0
-interoperated with the existing archive and remote without a version-mismatch or rescan.
+**Termux** aarch64 builds (unison 2.54.0, OCaml 5.5.0). Both have the same `DT_NEEDED` set —
+`libandroid-shmem.so`, `libc`, `libm`, `libdl` — with `liblog` pulled in transitively by
+`libandroid-shmem` and `libc++` by the platform libs (so `ldd` shows more than `readelf -d`).
+Their ELF `RUNPATH` still points at `/data/data/com.termux/files/usr/lib`, which is how you can
+tell they're Termux builds; that `RUNPATH` is dead inside this app but harmless — bionic searches
+`LD_LIBRARY_PATH` first. Verified 2026-07-16 on Android 16 / SDK 36: a full sync against a
+`socket://` root ran clean on 2.54.0, and 2.54.0 interoperated with the existing archive and
+remote without a version-mismatch or rescan.
 
 > **Rebuilding unison requires building OCaml first.** `pkg install ocaml` does **not** work —
 > OCaml sits in termux-packages' `disabled-packages/`. In Termux:
@@ -94,12 +99,14 @@ static-binaries.gitlab.io/dropbear — being static, they need no `/system/bin/l
 APK is `arm64-v8a`-only); a wrong-arch binary would still only fail at runtime with an
 exec/format error.
 
-**`unison-fsmonitor` ships but is inert.** `libunison-fsmonitor.so` is packaged and extracted,
-but nothing symlinks it, so unison can't find `unison-fsmonitor` on `PATH`, and `UnisonService`
-doesn't pass `-repeat watch`. Enabling real-time watch mode needs both — a
-`linkBinary("libunison-fsmonitor.so", "unison-fsmonitor")` call *and* the invocation change —
-and turns each background run from a single pass into a persistent watch loop, so it is a
-behavioural change, not just a wiring one.
+**Watch mode is live.** `libunison-fsmonitor.so` is packaged, symlinked as `unison-fsmonitor` by
+`linkBinary`, and found by unison via `PATH=filesDir`; `UnisonService` passes `-repeat watch`.
+The resulting process tree is `app → unison → unison-fsmonitor`, and `unison` stays alive for the
+service's lifetime instead of exiting after one pass — which is what keeps the stderr loop in
+`startProcess()` (and therefore the notification/status updates) running. **inotify works through
+the MediaProvider FUSE mount**: verified 2026-07-16 on Android 16 / SDK 36 with `root =
+/storage/emulated/0` — a file created under the root propagated ~2 s later with no user action,
+and its deletion likewise. Only `UnisonService` watches; `SingleRunService` is still one-shot.
 
 Everything runs via `Runtime.getRuntime().exec(...)` with a hand-built environment
 (`HOME`/`PATH` pointing at `filesDir`, `LD_LIBRARY_PATH` at `nativeLibraryDir`) and `filesDir`
@@ -221,10 +228,9 @@ print `Usage: unison [options]` and exit. Keep the profile name in both invocati
   then `stopSelf()`. Bound by `ServiceOutputActivity` (launched with `background=false`).
 - **`UnisonService`** — persistent background sync. Runs as a `startForeground` service with a
   status notification, and is `START_STICKY`. Supports pause/resume (SIGSTOP/SIGCONT via
-  `kill`), and auto-reconnect on lost connection. It used to add `-repeat watch`, dropped when
-  `unison-fsmonitor` went missing; each process start is now a single sync pass, and
-  persistence relies on the reconnect/`START_STICKY` restart logic. The fsmonitor binary is
-  packaged again but still unwired (see above), so this has not changed.
+  `kill`), and auto-reconnect on lost connection. Adds **`-repeat watch`**, so one process serves
+  many sync passes and lives as long as the service; `START_STICKY` and the reconnect logic cover
+  process death and connectivity loss respectively.
 
 `MainActivity` checks `Util.isServiceRunning(UnisonService.class)` at startup and, if the
 background service is already live, routes straight to `ControlActivity` instead of the
