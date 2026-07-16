@@ -230,7 +230,11 @@ print `Usage: unison [options]` and exit. Keep the profile name in both invocati
   status notification, and is `START_STICKY`. Supports pause/resume (SIGSTOP/SIGCONT via
   `kill`), and auto-reconnect on lost connection. Adds **`-repeat watch`**, so one process serves
   many sync passes and lives as long as the service; `START_STICKY` and the reconnect logic cover
-  process death and connectivity loss respectively.
+  process death and connectivity loss respectively. **Teardown must reap `proc`:** `quit()` only
+  runs from `ControlActivity`'s stop button, so `onDestroy()` calls it too — otherwise any other
+  teardown (`stopService`, a system kill) orphans a `-repeat watch` unison that syncs forever with
+  no service to control it, and `START_STICKY` then starts a *second* one beside it. Destroying
+  unison is enough to take `unison-fsmonitor` with it (its stdin closes).
 
 `MainActivity` checks `Util.isServiceRunning(UnisonService.class)` at startup and, if the
 background service is already live, routes straight to `ControlActivity` instead of the

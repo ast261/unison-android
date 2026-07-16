@@ -96,9 +96,19 @@ public class UnisonService extends Service {
     }
 
     public void quit() {
-        proc.destroy();
+        if (proc != null) proc.destroy();
         reconnectTimer.cancel();
         procStatus = PROC_INACTIVE;
+    }
+
+    // Nothing else reaps the unison process. quit() only runs from ControlActivity's stop
+    // button, so any other teardown (stopService, a system kill) would leave the -repeat watch
+    // process alive forever, syncing with no service to control it — and START_STICKY would
+    // then start a second one alongside it.
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        quit();
     }
 
     public void pause() {
