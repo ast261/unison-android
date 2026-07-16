@@ -4,7 +4,6 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
 
@@ -151,16 +150,6 @@ public class ControlActivity extends AppCompatActivity {
                     startActivity(new Intent(getActivity(), RecentFilesActivity.class)
                             .putExtra("root_dir", getUnisonService().getRootDir())
                             .putStringArrayListExtra("recent_changes", getUnisonService().getRecentChanges()));
-                    break;
-                case "feedback":
-                    startActivity(Intent.createChooser(
-                            new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + getString(R.string.email))),
-                            "E-mail developer"));
-                    break;
-                case "about":
-                    startActivity(Intent.createChooser(
-                            new Intent(Intent.ACTION_VIEW, Uri.parse(getString(R.string.website))),
-                            "Open GitHub page"));
                     break;
             }
 
