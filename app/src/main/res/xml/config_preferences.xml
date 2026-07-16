@@ -16,8 +16,9 @@
 
 <!-- The Configuration screen, reached from the gear in MainActivity's action bar. Inflated by
      MainActivity.SettingsFragment, the same fragment that serves root_preferences.xml — it owns
-     the import logic behind both keys below. No PreferenceCategory here: the action-bar title
-     already says "Configuration". -->
+     the import logic behind the two file keys below. No PreferenceCategory here: the action-bar
+     title already says "Configuration". start_boot has no click handler; PreferenceFragmentCompat
+     persists it, and BootCompletedReceiver reads it back. -->
 <androidx.preference.PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <Preference
@@ -27,5 +28,11 @@
     <Preference
         app:key="key_file"
         app:title="ssh key file" />
+
+    <CheckBoxPreference
+        app:key="start_boot"
+        app:defaultValue="false"
+        app:title="Auto-start on boot"
+        app:summary="Start Unison in background on boot" />
 
 </androidx.preference.PreferenceScreen>

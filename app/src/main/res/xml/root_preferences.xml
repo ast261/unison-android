@@ -30,12 +30,6 @@
             app:title="Start Unison in background"
             app:summary="Synchronize and continue to monitor file system" />
 
-        <CheckBoxPreference
-            app:key="start_boot"
-            app:defaultValue="false"
-            app:title="Auto-start on boot"
-            app:summary="Start Unison in background on boot" />
-
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Help">

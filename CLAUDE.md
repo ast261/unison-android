@@ -364,8 +364,8 @@ On a "Lost connection" line and if `auto_restart` is set, a `Timer` retries `rec
   — a documented hack, needed for the pause/resume SIGSTOP/SIGCONT feature.
 - Preference keys are the contract between UI and logic, matched by string in the activities. They
   are spread over three XML files: `res/xml/root_preferences.xml` (`run_once`, `run_background`,
-  `start_boot`, `log`, `feedback`, `about`), `res/xml/config_preferences.xml` (`config_file`,
-  `key_file`) and `res/xml/control.xml` (`auto_restart`, read back in `UnisonService`) — the last
+  `log`, `feedback`, `about`), `res/xml/config_preferences.xml` (`config_file`, `key_file`,
+  `start_boot`) and `res/xml/control.xml` (`auto_restart`, read back in `UnisonService`) — the last
   being `ControlActivity`'s screen, which has its own `SettingsFragment` and shares only the
   `settings_activity.xml` layout.
 - `todo.md` tracks the author's known issues (safer service code, profile reload on restart,
