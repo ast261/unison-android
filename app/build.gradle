@@ -17,8 +17,8 @@ android {
         // getlogin_r) and cannot link on Android < 9. See CLAUDE.md.
         minSdkVersion 28
         targetSdkVersion 34
-        versionCode 1
-        versionName "0.9"
+        versionCode 100
+        versionName "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
