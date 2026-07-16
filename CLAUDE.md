@@ -108,6 +108,14 @@ the MediaProvider FUSE mount**: verified 2026-07-16 on Android 16 / SDK 36 with 
 /storage/emulated/0` — a file created under the root propagated ~2 s later with no user action,
 and its deletion likewise. Only `UnisonService` watches; `SingleRunService` is still one-shot.
 
+**Watch-descriptor budget is not a concern in practice.** inotify needs one watch per directory,
+so a whole-shared-storage root is the obvious exhaustion risk. Measured on a real
+`/storage/emulated/0` root (with `ignore = Path Android/data` / `Android/obb`):
+**644 watches**, versus the usual 8192 `max_user_watches` — roughly 8%. Count them with
+`cat /proc/<fsmonitor-pid>/fdinfo/* | grep -c '^inotify'`. Note `/proc/sys/fs/inotify/*` is
+*not* readable on-device (even via `adb shell`), so the limit itself can't be confirmed there;
+dropping the `Android/*` ignores would raise the count a lot.
+
 Everything runs via `Runtime.getRuntime().exec(...)` with a hand-built environment
 (`HOME`/`PATH` pointing at `filesDir`, `LD_LIBRARY_PATH` at `nativeLibraryDir`) and `filesDir`
 as the working directory. This is why the binaries are invoked as `./unison`, keys live at
@@ -136,6 +144,26 @@ as the working directory. This is why the binaries are invoked as `./unison`, ke
 > unrestricted linker, so `unison` links `/system/lib64/libc++.so` even though it is not a public
 > library and `System.loadLibrary` would refuse it. This is the same reason Termux's own binaries
 > work. Verified on Android 16 / SDK 36.
+
+> **Harmless SELinux denials — don't chase these.** Two classes appear in logcat during *normal,
+> successful* syncs. Both are noise; neither needs fixing.
+>
+> ```
+> avc: denied { link } for name="tmceaf5d…" scontext=…untrusted_app tcontext=…app_data_file tclass=file
+> avc: denied { link } for name="lkceaf5d…<pid>" …
+> ```
+> unison uses `link()` for atomic archive replacement (`tm*`) and for lock acquisition (`lk*`), and
+> `untrusted_app` may not hard-link even its *own* files. unison falls back cleanly. The proof is
+> not "the sync said 0 failed" but that *subsequent* runs report `Nothing to do: replicas have not
+> changed since last sync` — which is only reachable if the archive was saved **and** re-read. The
+> `lk*` denial is moot anyway: both services pass `-ignorelocks`.
+>
+> ```
+> avc: denied { search } for name="tests" tcontext=…shell_test_data_file tclass=dir
+> ```
+> `unison` and `unison-fsmonitor` probe `/data/local/tests` and can't reach it — cause unknown,
+> effect nil. **Not** caused by this app: the identical denial fires for Termux's own unison
+> (`app=com.termux.boot`), so it is inherent to unison on Android.
 
 ### Config flow (MainActivity.SettingsFragment)
 The user configures two things — `config_file` (the Unison profile) and `key_file` (an OpenSSH
