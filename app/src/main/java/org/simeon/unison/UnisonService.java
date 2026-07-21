@@ -209,7 +209,8 @@ public class UnisonService extends Service {
                     // -repeat watch keeps this process alive across sync passes, so the stderr
                     // loop below (and thus status/notification updates) runs for the service's
                     // lifetime; unison finds ./unison-fsmonitor via PATH.
-                    new String[]{"./unison", "default", "-batch", "-ignorelocks", "-sshargs", "-y -i .ssh/dbr_key",
+                    new String[]{"./unison", "default", "-batch", "-ignorelocks",
+                            "-sshargs", Util.sshArgs(getFilesDir()),
                             "-perms", "0", "-dontchmod", "-repeat", "watch",},
                     // bundled .so live in nativeLibraryDir, the only app-owned dir SELinux lets us map PROT_EXEC
                     new String[]{"HOME=" + getFilesDir(), "PATH=" + getFilesDir(),

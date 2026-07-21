@@ -17,6 +17,7 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -42,6 +43,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -66,12 +68,11 @@ public class MainActivity extends AppCompatActivity {
         requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS);
     }
 
-    // The unison/unison-fsmonitor/ssh/dropbearconvert executables ship as native libs
-    // (jniLibs/arm64-v8a/lib*.so) and are extracted to nativeLibraryDir, which — unlike filesDir
-    // — is allowed to be exec'd on Android 10+ (W^X). We symlink them into filesDir under their
-    // expected names so the rest of the app can keep invoking "./unison", "./dropbearconvert",
-    // and let unison find "ssh" and "unison-fsmonitor" via PATH=filesDir. Recreated each launch
-    // since nativeLibraryDir can change across app updates.
+    // The unison/unison-fsmonitor/ssh executables ship as native libs (jniLibs/arm64-v8a/lib*.so)
+    // and are extracted to nativeLibraryDir, which — unlike filesDir — is allowed to be exec'd on
+    // Android 10+ (W^X). We symlink them into filesDir under their expected names so the rest of
+    // the app can keep invoking "./unison", and let unison find "ssh" and "unison-fsmonitor" via
+    // PATH=filesDir. Recreated each launch since nativeLibraryDir can change across app updates.
     private void linkBinary(String libName, String linkName) {
         File link = new File(getFilesDir(), linkName);
         link.delete();
@@ -112,7 +113,6 @@ public class MainActivity extends AppCompatActivity {
         linkBinary("libunison.so", "unison");
         linkBinary("libunison-fsmonitor.so", "unison-fsmonitor");
         linkBinary("libssh.so", "ssh");
-        linkBinary("libdropbearconvert.so", "dropbearconvert");
 
         for (String dir : new String[]{"/.unison", "/.ssh"}) {
             File f = new File(getFilesDir(), dir);
@@ -120,6 +120,9 @@ public class MainActivity extends AppCompatActivity {
                 f.mkdir();
             }
         }
+        // Left behind by installs that used Dropbear: a private key in a format nothing here
+        // reads any more. It is still a private key, so don't keep it lying around.
+        new File(getFilesDir(), ".ssh/dbr_key").delete();
     }
 
     // Read fresh each time the screen is shown rather than once in onCreate: a sync started from
@@ -315,7 +318,7 @@ public class MainActivity extends AppCompatActivity {
         // the single-file picker (ACTION_OPEN_DOCUMENT) showed an empty internal-storage root.
         // Raw access works directly under All-files access (MANAGE_EXTERNAL_STORAGE), which the
         // app already needs to reach shared-storage sync roots. The key still uses SAF (a single
-        // file dropbearconvert converts), which is less prone to the folder issues above.
+        // file, copied once), which is less prone to the folder issues above.
         private final ActivityResultLauncher<String[]> pickKey =
                 registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
                     if (uri != null) importKey(uri, true);
@@ -338,7 +341,7 @@ public class MainActivity extends AppCompatActivity {
             // Re-import the profile and key from the previously chosen sources on every launch so
             // edits to them are picked up. Failures here (e.g. the profile file moved, or All-files
             // access not granted yet) keep the last good copy in place. Only the launch screen does
-            // this, so opening Configuration doesn't re-run dropbearconvert on every visit.
+            // this, so opening Configuration doesn't re-import both files on every visit.
             if (prefsRes() != R.xml.root_preferences) return;
 
             String configPath = prefs().getString("config_path", null);
@@ -511,40 +514,91 @@ public class MainActivity extends AppCompatActivity {
             updateSummaries();
         }
 
-        // Imports the picked OpenSSH key. dropbearconvert only reads real file paths, so stream
-        // the document to a temp file, convert into a scratch file, and swap it over .ssh/dbr_key
-        // only on success so a failed re-import can't destroy a working key.
+        // Imports the picked private key as .ssh/id_key. The bundled ssh is OpenSSH, so the key is
+        // used verbatim — no conversion step — but it still lands in a scratch file that is only
+        // swapped over the real one once it looks usable, so a failed re-import can't destroy a
+        // working key. ssh refuses to read a key that anyone else can, hence the perms.
         private void importKey(Uri uri, boolean persist) {
             if (persist) persistPick(uri, "key_uri", "key_name");
             File filesDir = requireContext().getFilesDir();
-            File tmpIn = new File(filesDir, ".ssh/openssh_import");
-            File tmpOut = new File(filesDir, ".ssh/dbr_key.new");
-            File dest = new File(filesDir, ".ssh/dbr_key");
+            File tmp = new File(filesDir, ".ssh/id_key.new");
+            File dest = new File(filesDir, ".ssh/id_key");
             try {
-                copy(uri, tmpIn);
-                tmpOut.delete();
-                Process proc = Runtime.getRuntime().exec(
-                        new String[]{"./dropbearconvert", "openssh", "dropbear",
-                                ".ssh/openssh_import", ".ssh/dbr_key.new"},
-                        null, filesDir);
-                proc.waitFor();
-                if (proc.exitValue() == 0 && tmpOut.exists()) {
-                    dest.delete();
-                    tmpOut.renameTo(dest);
+                copy(uri, tmp);
+                String problem = keyProblem(tmp);
+                if (problem != null) {
+                    Log.e("Unison", "Rejected key: " + problem);
+                    // Only when the user just picked it: the launch-time re-import runs before
+                    // anyone is looking, and would toast on every start.
+                    if (persist) {
+                        Toast.makeText(getContext(), problem, Toast.LENGTH_LONG).show();
+                    }
                 }
                 else {
-                    Log.e("Unison", "dropbearconvert failed (exit " + proc.exitValue() + ")");
-                    tmpOut.delete();
+                    tmp.setReadable(false, false);
+                    tmp.setWritable(false, false);
+                    tmp.setReadable(true, true);
+                    tmp.setWritable(true, true);
+                    dest.delete();
+                    tmp.renameTo(dest);
                 }
             }
             catch (Exception e) {
                 Log.e("Unison", "Could not import key: " + e.getMessage());
-                tmpOut.delete();
             }
             finally {
-                tmpIn.delete();
+                tmp.delete();
             }
             updateSummaries();
+        }
+
+        // Checks at import time what would otherwise surface mid-sync as an opaque "Permission
+        // denied (publickey)" in the log: the wrong file, or a key ssh cannot use unattended.
+        // Returns null when the key looks fine, else a message to show the user.
+        private String keyProblem(File key) throws IOException {
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(key)))) {
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            }
+            String text = sb.toString();
+            if (!text.contains("PRIVATE KEY-----")) {
+                return "That file is not an SSH private key";
+            }
+            // BatchMode=yes means ssh can never ask for a passphrase, and there is no tty to ask on.
+            boolean encrypted = text.contains("-----BEGIN OPENSSH PRIVATE KEY-----")
+                    ? opensshEncrypted(text)
+                    : text.contains("ENCRYPTED");   // PEM says so in a header: Proc-Type: 4,ENCRYPTED
+            return encrypted ? "That key is passphrase-protected; use a key without one" : null;
+        }
+
+        // Whether an OPENSSH-format key is encrypted, which unlike PEM is not visible in the
+        // armour: the base64 blob is "openssh-key-v1\0" followed by a length-prefixed cipher
+        // name, and that name is "none" exactly when there is no passphrase.
+        private boolean opensshEncrypted(String armour) {
+            StringBuilder b64 = new StringBuilder();
+            for (String line : armour.split("\n")) {
+                if (!line.startsWith("-----")) b64.append(line.trim());
+            }
+            byte[] blob;
+            try {
+                blob = Base64.decode(b64.toString(), Base64.DEFAULT);
+            }
+            catch (IllegalArgumentException e) {
+                return false;   // unreadable; let ssh have the final say
+            }
+            byte[] magic = "openssh-key-v1\0".getBytes(StandardCharsets.UTF_8);
+            if (blob.length < magic.length + 4) return false;
+            for (int i = 0; i < magic.length; i++) {
+                if (blob[i] != magic[i]) return false;
+            }
+            int p = magic.length;
+            int len = ((blob[p] & 0xff) << 24) | ((blob[p + 1] & 0xff) << 16)
+                    | ((blob[p + 2] & 0xff) << 8) | (blob[p + 3] & 0xff);
+            p += 4;
+            if (len < 0 || p + len > blob.length) return false;
+            return !"none".equals(new String(blob, p, len, StandardCharsets.UTF_8));
         }
 
         // Remember a freshly picked document: take a persistable read grant so it survives

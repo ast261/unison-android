@@ -1,11 +1,15 @@
-root = /mnt/sdcard/DCIM/Camera
+root = /storage/emulated/0/DCIM/Camera
 root = ssh://me@remotehost.org//home/me/Photos
 
-sshargs = -C
+# A non-standard ssh port goes in the root itself: ssh://me@remotehost.org:2222//home/me/Photos
+#
+# Do not set sshargs here: the app passes its own -sshargs (the imported key, batch mode, and
+# known-hosts pinning) on the command line, and that overrides whatever this file says.
+
 log = true
 
 # upload all Android photos to the /home/me/Photos directory on the remote machine
 # (similar to the "Camera upload" feature of Dropbox)
 # omit these two options for a standard two-way sync
-force = /mnt/sdcard/DCIM/Camera
+force = /storage/emulated/0/DCIM/Camera
 nodeletion = ssh://me@remotehost.org//home/me/Photos

@@ -30,9 +30,9 @@ suite yet.
 ## Architecture
 
 ### Native binaries and the runtime layout
-The executables `unison`, `unison-fsmonitor`, `ssh`, `dropbearconvert` are prebuilt binaries,
+The executables `unison`, `unison-fsmonitor`, `ssh` are prebuilt binaries,
 not built here. They ship as **native libraries** in `app/src/main/jniLibs/arm64-v8a/` — named
-`libunison.so`, `libunison-fsmonitor.so`, `libssh.so`, `libdropbearconvert.so` — so that Android
+`libunison.so`, `libunison-fsmonitor.so`, `libssh.so` — so that Android
 extracts them into the app's
 `nativeLibraryDir`, the one app-owned location that is allowed to be `exec`'d on Android 10+
 (see the W^X note below). `libandroid-shmem.so` rides along too, but unlike the others it is a
@@ -43,7 +43,7 @@ it in via `DT_NEEDED` at startup, so it is never symlinked and never exec'd.
 them. On launch `MainActivity.linkBinary()` symlinks each into `getFilesDir()` under its plain
 name (`unison` → `nativeLibraryDir/libunison.so`, etc.) and creates `.unison/` and `.ssh/`
 under `filesDir`. The symlinks let the rest of the app keep invoking `./unison`,
-`./dropbearconvert`, and let unison find `ssh` and `unison-fsmonitor` via `PATH=filesDir`, while
+and let unison find `ssh` and `unison-fsmonitor` via `PATH=filesDir`, while
 the actual `exec` resolves to the executable file in `nativeLibraryDir`. Symlinks are recreated
 every launch because `nativeLibraryDir` can change across app updates — which is not theoretical:
 the dir name changes on reinstall (observed `~~VqyuTkq15BA2…` → `~~XSi1S8oEOQgA…`), so a
@@ -89,15 +89,40 @@ remote without a version-mismatch or rescan.
 default, so no `max-page-size` flags are needed. Verify with
 `readelf -lW app/src/main/jniLibs/arm64-v8a/*.so` — every `LOAD` must show `Align 0x4000`
 (16 KB) or coarser. The pre-2.54 unison shipped `0x1000` (4 KB) and was *not* usable on
-16 KB-page devices (Android 15+); 2.54.0 shows `0x4000`, as does `libandroid-shmem.so`, and the
-Dropbear pair shows `0x10000` (64 KB) — coarser, so they always satisfied the requirement.
+16 KB-page devices (Android 15+); 2.54.0 shows `0x4000`, as do `libandroid-shmem.so` and the
+NDK-built `libssh.so` (NDK r27+ aligns to 16 KB by default).
 
-**Dropbear.** `ssh` (Dropbear `dbclient`) and
-`dropbearconvert` are the **statically-linked** Dropbear 2019.78 aarch64 builds from
-static-binaries.gitlab.io/dropbear — being static, they need no `/system/bin/linker64` or
-`LD_LIBRARY_PATH`. They are now packaged as jniLibs, so AGP *does* apply ABI filtering (the
-APK is `arm64-v8a`-only); a wrong-arch binary would still only fail at runtime with an
-exec/format error.
+**`ssh` is OpenSSH, not Dropbear — and it has to be.** `libssh.so` is the OpenSSH **10.0p2**
+client, cross-compiled for aarch64/API 28 with the NDK and statically linked against OpenSSL 3
+(so its only `DT_NEEDED` are `libz`/`libdl`/`libc`, all platform libraries). Build it with
+`tools/build-openssh.sh`, which is what produced the checked-in binary, bit for bit.
+
+The app shipped Dropbear `dbclient` 2019.78 until 2026-07-21, and **every `ssh://` root was
+broken**: unison 2.54 unconditionally puts OpenSSH's `-e none` (no escape character) on the ssh
+command line, and Dropbear lumps `-e` in with the flags it doesn't implement —
+
+```c
+case 'F': case 'e': ... case 'V':
+    print_version();
+    exit(EXIT_SUCCESS);
+```
+
+— so `dbclient` printed `Dropbear v2019.78` and exited **0** without connecting, three
+milliseconds before unison reported `Error: Lost connection with the server`. That is still in
+Dropbear master, so upgrading Dropbear would not have helped; there is no `sshcmd`/`sshargs`
+setting that suppresses `-e none` either (verified against unison 2.54.0 with a logging `ssh`
+shim: the argv is `ssh -l USER HOST -e none <sshargs> unison -server __new-rpc-mode`).
+Going to OpenSSH also retired `dropbearconvert` and the key-conversion step it existed for —
+Dropbear 2019.78 could only read *legacy PEM RSA* keys, so anything ssh-keygen has produced by
+default for years (`-----BEGIN OPENSSH PRIVATE KEY-----`, and every ed25519 key) failed to
+import with `Error: Unrecognised key type`.
+
+Four Android portability fixes go into that build; all four are in `tools/build-openssh.sh` with
+the reasoning inline. Three are compile-time (bionic's `__sentinel__` attribute vs openssh's
+`defines.h`, bionic's macro-only `bzero`, and `getrrsetbyname` needing an opaque
+`struct __res_state`). The fourth is a **crash**: bionic's `getpwuid()` leaves `pw_gecos` NULL and
+openssh's `pwcopy()` `strlen`s it, so an unpatched build segfaults in `main` — `ssh -V` alone
+reproduces it.
 
 **Watch mode is live.** `libunison-fsmonitor.so` is packaged, symlinked as `unison-fsmonitor` by
 `linkBinary`, and found by unison via `PATH=filesDir`; `UnisonService` passes `-repeat watch`.
@@ -118,8 +143,11 @@ dropping the `Android/*` ignores would raise the count a lot.
 
 Everything runs via `Runtime.getRuntime().exec(...)` with a hand-built environment
 (`HOME`/`PATH` pointing at `filesDir`, `LD_LIBRARY_PATH` at `nativeLibraryDir`) and `filesDir`
-as the working directory. This is why the binaries are invoked as `./unison`, keys live at
-`.ssh/dbr_key`, etc. — all paths are relative to `filesDir`.
+as the working directory. This is why the binaries are invoked as `./unison` and the app's own
+files (`.unison/default.prf`, `.ssh/id_key`) are named relative to `filesDir`. The flags handed
+to the ssh client are the exception: `Util.sshArgs()` spells the paths out **absolutely**,
+because `~` is worse than useless here — bionic synthesises a passwd entry whose `pw_dir` is
+`/data`, and OpenSSH resolves `~/.ssh/…` from *that*, not from `$HOME`.
 
 > **`LD_LIBRARY_PATH` must be `nativeLibraryDir`.** It used to point at `filesDir + "/lib"` — a
 > directory that never existed, harmless only because the old 2.53.5 binary needed nothing
@@ -212,7 +240,7 @@ null on the other — hence the `setEnabled`/`setSummary` null-guard helpers. Fo
 `setRunEnabled` runs from `onResume`, not `onCreatePreferences`: importing a profile happens on the
 Configuration screen while the launch screen sits *stopped* on the back stack, so it would
 otherwise keep its run buttons disabled until the next launch. The launch-time re-import is gated
-to the root screen so that opening Configuration doesn't re-run `dropbearconvert` every visit.
+to the root screen so that opening Configuration doesn't re-import both files every visit.
 
 The user configures two things — `config_file` (the Unison profile) and `key_file` (an OpenSSH
 private key) — through **two different mechanisms**, because the Storage Access Framework proved
@@ -232,10 +260,16 @@ unreliable for the profile on some devices:
   expected. Files a previous *folder*-style import left behind (tracked in the `config_files` set)
   are cleared first so they don't linger; a failed read leaves the previous copy in place.
 - **Key** — still chosen through the **SAF single-file picker** (`ACTION_OPEN_DOCUMENT`), read via
-  `ContentResolver`. The picked file is streamed to a temp file, converted OpenSSH → Dropbear via
-  `./dropbearconvert` into `.ssh/dbr_key.new`, then swapped over `.ssh/dbr_key` only on success
-  (the bundled `ssh` is Dropbear's `dbclient`, not OpenSSH — `dropbearconvert` needs a real file
-  path, hence the temp copy). The picked URI gets a **persistable read grant**
+  `ContentResolver`. The bundled `ssh` is OpenSSH, so the file is used **verbatim** — no format
+  conversion — but it is still streamed to `.ssh/id_key.new` and only renamed over `.ssh/id_key`
+  once `keyProblem()` passes, so a re-import of the wrong file can't destroy a working key. The
+  copy is written **0600**: OpenSSH refuses a private key that anyone else can read.
+  `keyProblem()` rejects a file with no `PRIVATE KEY-----` armour, and — because `-o BatchMode=yes`
+  means ssh can never prompt and there is no tty to prompt on — a **passphrase-protected** key.
+  That last check has to look *inside* the OPENSSH format, whose armour says nothing about
+  encryption: base64-decode the blob and read the length-prefixed cipher name after the
+  `openssh-key-v1\0` magic, which is `none` exactly when there is no passphrase. (PEM keys say so
+  in the clear: `Proc-Type: 4,ENCRYPTED`.) The picked URI gets a **persistable read grant**
   (`takePersistableUriPermission`) and its URI + display name are stored (`key_uri`/`key_name`),
   so the copy is refreshed on every launch (surviving reboots). Irrelevant for `socket://` roots,
   which use no ssh.
@@ -300,6 +334,14 @@ unison loads `.unison/default.prf`. This is **required**: older unison auto-load
 when invoked with no profile name, but the current Termux unison (2.54.0) only does so with *no
 arguments at all*; passing option flags (`-batch`, `-sshargs`, …) without a profile name made it
 print `Usage: unison [options]` and exit. Keep the profile name in both invocation arrays.
+
+Both also pass `-sshargs Util.sshArgs(filesDir)`, which is where the ssh client's key,
+`BatchMode`, and `known_hosts` settings live. **A `sshargs` line in the user's profile is
+silently ignored** — `sshargs` is a plain string preference and the command line is applied
+last, so the app's value wins outright (verified with a logging `ssh` shim: a profile
+`sshargs = -C` never reached the command line). `sample.prf` says so; a non-standard port
+therefore has to go in the root URI, which unison 2.54 accepts as
+`ssh://user@host:port//path`.
 - **`SingleRunService`** — one-shot sync. Runs `unison default -batch ...` once, streams output,
   then `stopSelf()`. Bound by `MainActivity` ("Start Unison", which streams the output into its own
   log view) and still by `ServiceOutputActivity` (`ControlActivity`'s "Status" row, and the

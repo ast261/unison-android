@@ -100,6 +100,24 @@ public final class Util {
         }
     }
 
+    // The value for unison's -sshargs, i.e. the extra flags it puts on the ssh command line for
+    // an ssh:// root. unison splits this on whitespace, so no path here may contain a space —
+    // filesDir never does. Absolute paths throughout, because "~" is worse than useless on
+    // Android: bionic synthesises a passwd entry whose pw_dir is /data, which the app cannot
+    // write, and the ssh client reads its identity/known_hosts paths from there, not from $HOME.
+    //   IdentitiesOnly      only the imported key, never some default identity that happens to exist
+    //   BatchMode           there is no tty, so a passphrase or password prompt must fail, not hang
+    //   StrictHostKeyChecking=accept-new
+    //                       pin the server's key on first contact and refuse it if it ever changes
+    //                       (Dropbear's -y, which this replaces, could only accept blindly)
+    static String sshArgs(File filesDir) {
+        return "-i " + filesDir + "/.ssh/id_key"
+                + " -o IdentitiesOnly=yes"
+                + " -o BatchMode=yes"
+                + " -o StrictHostKeyChecking=accept-new"
+                + " -o UserKnownHostsFile=" + filesDir + "/.ssh/known_hosts";
+    }
+
     // Opens filesDir/unison.log (the file the "View log file" screen reads) for appending
     // unison's stderr output, writing a timestamped run header first. The file is truncated
     // when it grows past a cap so it can't grow without bound across background reconnects.

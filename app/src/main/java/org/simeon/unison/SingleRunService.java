@@ -68,7 +68,8 @@ public class SingleRunService extends Service {
     private void startProcess() {
         try {
             proc = Runtime.getRuntime().exec(
-                    new String[]{"./unison", "default", "-batch", "-ignorelocks", "-sshargs", "-y -i .ssh/dbr_key",
+                    new String[]{"./unison", "default", "-batch", "-ignorelocks",
+                                 "-sshargs", Util.sshArgs(getFilesDir()),
                                  "-perms", "0", "-dontchmod"},
                     // bundled .so live in nativeLibraryDir, the only app-owned dir SELinux lets us map PROT_EXEC
                     new String[]{"HOME=" + getFilesDir(), "PATH=" + getFilesDir(),
