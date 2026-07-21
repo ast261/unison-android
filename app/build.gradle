@@ -8,6 +8,16 @@ java {
     }
 }
 
+// Release signing credentials, kept out of the repo. Absent on a fresh clone, in which
+// case release builds stay unsigned rather than failing. See keystore.properties.example.
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+def hasSigningCreds = keystoreProps['storeFile'] && keystoreProps['storePassword'] &&
+        keystoreProps['keyAlias'] && keystoreProps['keyPassword']
+
 android {
     namespace 'org.simeon.unison'
     compileSdk 34
@@ -21,10 +31,23 @@ android {
         versionName "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
+    signingConfigs {
+        if (hasSigningCreds) {
+            release {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasSigningCreds) {
+                signingConfig signingConfigs.release
+            }
         }
     }
     compileOptions {

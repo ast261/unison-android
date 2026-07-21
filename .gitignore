@@ -13,3 +13,4 @@
 .externalNativeBuild
 .claude/settings.local.json
 .claude/*.tmp.*
+/keystore.properties
