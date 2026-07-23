@@ -8,6 +8,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- UnisonService holds a partial wake lock for its lifetime. Without it the CPU deep-sleeps
+         and Android tears down the app's sockets, aborting the idle ssh connection that a
+         -repeat watch run keeps open between passes. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Lets the app ask for a Doze exemption directly instead of only pointing at the settings
+         list. Same reason: a non-exempt app loses network access in light doze. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- The foreground-service notification is the app's only status display. Without this,

@@ -115,7 +115,10 @@ shim: the argv is `ssh -l USER HOST -e none <sshargs> unison -server __new-rpc-m
 Going to OpenSSH also retired `dropbearconvert` and the key-conversion step it existed for —
 Dropbear 2019.78 could only read *legacy PEM RSA* keys, so anything ssh-keygen has produced by
 default for years (`-----BEGIN OPENSSH PRIVATE KEY-----`, and every ed25519 key) failed to
-import with `Error: Unrecognised key type`.
+import with `Error: Unrecognised key type`. `MainActivity.onCreate` deletes the leftovers on
+launch — `.ssh/dbr_key` (a private key nothing reads any more) and the `dropbearconvert` symlink,
+which `linkBinary` no longer creates and which pointed into the APK dir of whichever install
+predated the switch.
 
 Four Android portability fixes go into that build; all four are in `tools/build-openssh.sh` with
 the reasoning inline. Three are compile-time (bionic's `__sentinel__` attribute vs openssh's
@@ -433,6 +436,44 @@ On a "Lost connection" line and if `auto_restart` is set, a `Timer` retries `rec
 (`CONNECTIVITY_ACTION`) also kicks the retry timer when connectivity returns.
 `BootCompletedReceiver` can auto-start the background service on device boot when
 `start_boot` is enabled.
+
+> **Idle `ssh` connections die when the phone sleeps — Doze, not the network.** `-repeat watch`
+> keeps one ssh connection open across sync passes, idle most of the time, and that is what gets
+> killed. In `unison.log`, **12 of 12** occurrences of
+>
+> ```
+> Read from remote host 192.168.178.4: Software caused connection abort
+> client_loop: send disconnect: Broken pipe
+> Error: Lost connection with the server
+> ```
+>
+> were immediately preceded by `Nothing to do: replicas have not changed since last sync.` — never
+> by a `[BGN]`/`Copying` line. `ECONNABORTED` on the *read* means the socket was destroyed locally,
+> which is what light doze does after suspending a non-exempt app's network (`mInactiveTimeout=+15s`
+> on the Moto Edge 30 Neo). Two reconnects landing on `ssh: connect to host …: Network is
+> unreachable` and succeeding **1 s later** confirm the phone, not the server, was away. The gaps
+> between drop and recovery were 18–150 min against a 10 s retry interval, because `java.util.Timer`
+> does not fire in deep sleep.
+>
+> Two things address it, both added 2026-07-23. `MainActivity.ensureUnrestrictedBattery()` asks for
+> the Doze exemption (`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, falling back to
+> `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`) before `run_background` starts the service; it is
+> **advisory** — the result callback starts the sync whatever the user answers — so it must not be
+> modelled on `ensureAllFilesAccess()`, which aborts. `UnisonService.acquireLocks()` takes a partial
+> wake lock for the service's lifetime, released in `onDestroy` beside the receiver unregister. That
+> stops the CPU deep-sleeping while a background sync runs, which costs battery; gate it on a
+> preference if that ever matters more than the reconnects.
+>
+> **Do not expect anything from the Wi-Fi lock.** `WIFI_MODE_FULL_HIGH_PERF` is deprecated as of
+> API 34 and the framework refiles it as `WIFI_MODE_FULL_LOW_LATENCY`, which is only *active* while
+> the holder is foreground with the screen on — never, for a background service. Verified on
+> Android 16: `dumpsys wifi` reports `WifiLock{unison:sync type=4 …}` under `0 full high perf, 2
+> full low latency`, with `isFg=false, isFgExempt=false, isScreenExempt=false`. It is kept only for
+> API 28–33.
+>
+> Verify the whole thing with `dumpsys power | grep unison` (expect
+> `PARTIAL_WAKE_LOCK 'unison:sync'`) and `dumpsys deviceidle whitelist | grep unison` (expect
+> `user,org.simeon.unison,<uid>`).
 
 > **`NetworkReceiver` registers in `onCreate`, not `onStartCommand`.** `onStartCommand` is not a
 > once-per-instance callback: it runs once per `startService()` — `MainActivity`, `ControlActivity`

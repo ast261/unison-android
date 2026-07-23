@@ -13,6 +13,7 @@ import android.net.NetworkInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.util.Log;
 
 import androidx.preference.PreferenceManager;
@@ -88,6 +89,9 @@ public class UnisonService extends Service {
 
     private final NetworkReceiver networkReceiver = new NetworkReceiver();
 
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+
     @Override
     public IBinder onBind(Intent intent) {
         return binder;
@@ -100,6 +104,42 @@ public class UnisonService extends Service {
     public void onCreate() {
         super.onCreate();
         registerReceiver(networkReceiver, new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
+        acquireLocks();
+    }
+
+    // -repeat watch holds one ssh connection open across sync passes, idle most of the time, and
+    // an idle connection is exactly what the device kills when it sleeps: light doze (15 s after
+    // screen-off on some devices) suspends the app's network, Android destroys its sockets, and
+    // ssh reads ECONNABORTED — "Software caused connection abort", then unison exits. Every such
+    // drop in unison.log followed a "Nothing to do" line; none happened mid-transfer. A partial
+    // wake lock keeps the CPU (and so the connection, and the reconnect Timer) alive, at the cost
+    // of the device no longer deep-sleeping while the service runs.
+    //
+    // The Wi-Fi lock is the same idea for the radio, but expect nothing from it on a current
+    // release: WIFI_MODE_FULL_HIGH_PERF is deprecated as of API 34 and the framework silently
+    // files it as WIFI_MODE_FULL_LOW_LATENCY, which is only *active* while the holder is
+    // foreground with the screen on — i.e. never, for this service. Measured on Android 16:
+    // `dumpsys wifi` shows `WifiLock{unison:sync type=4 …}` under "0 full high perf, 2 full low
+    // latency", with `UidRec{… isFg=false, isFgExempt=false, isScreenExempt=false}`. It is kept
+    // for API 28-33, where HIGH_PERF still does what it says.
+    //
+    // Neither lock helps if the app is battery-optimised — Doze withholds network from a
+    // non-exempt app whatever it holds — which is why MainActivity asks for the exemption before
+    // starting this service.
+    private void acquireLocks() {
+        PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "unison:sync");
+        wakeLock.acquire();
+
+        WifiManager wifi = (WifiManager)
+                getApplicationContext().getSystemService(WIFI_SERVICE);
+        wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "unison:sync");
+        wifiLock.acquire();
+    }
+
+    private void releaseLocks() {
+        if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
     }
 
     public int getProcStatus() {
@@ -120,6 +160,7 @@ public class UnisonService extends Service {
     public void onDestroy() {
         super.onDestroy();
         unregisterReceiver(networkReceiver);
+        releaseLocks();
         quit();
     }
 

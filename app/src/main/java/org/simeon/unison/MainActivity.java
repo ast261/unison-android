@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.system.ErrnoException;
@@ -121,8 +122,11 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         // Left behind by installs that used Dropbear: a private key in a format nothing here
-        // reads any more. It is still a private key, so don't keep it lying around.
+        // reads any more. It is still a private key, so don't keep it lying around. The
+        // dropbearconvert symlink is dead too — linkBinary no longer creates it, and an existing
+        // one points into the APK dir of whichever install predated the switch to OpenSSH.
         new File(getFilesDir(), ".ssh/dbr_key").delete();
+        new File(getFilesDir(), "dropbearconvert").delete();
     }
 
     // Read fresh each time the screen is shown rather than once in onCreate: a sync started from
@@ -334,6 +338,17 @@ public class MainActivity extends AppCompatActivity {
                     }
                 });
 
+        // A background sync keeps one idle ssh connection open for hours, and Doze kills exactly
+        // that: it withholds network from a non-exempt app, Android destroys the sockets, and the
+        // run dies with "Software caused connection abort" (see the lock note in UnisonService).
+        // The exemption also keeps that service's reconnect Timer firing on schedule rather than
+        // whenever the device next happens to wake — the log showed 18- to 150-minute gaps against
+        // a 10 s retry interval. Advisory, not required: the sync starts whatever the user answers,
+        // so unlike grantAllFiles the callback runs it rather than just reporting.
+        private final ActivityResultLauncher<Intent> requestUnrestrictedBattery =
+                registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),
+                        r -> startBackgroundSync());
+
         @Override
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
             setPreferencesFromResource(prefsRes(), rootKey);
@@ -385,8 +400,7 @@ public class MainActivity extends AppCompatActivity {
                     break;
                 case "run_background":
                     if (!ensureAllFilesAccess()) break;
-                    getActivity().startService(new Intent(getActivity(), UnisonService.class));
-                    getActivity().finish();
+                    if (ensureUnrestrictedBattery()) startBackgroundSync();
                     break;
             }
 
@@ -428,6 +442,35 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             return false;
+        }
+
+        // True if the background sync may start right now. False means the Doze-exemption dialog
+        // has been launched instead and its result callback will start it — the answer doesn't
+        // matter, so there is no path here that refuses to sync.
+        private boolean ensureUnrestrictedBattery() {
+            PowerManager power =
+                    (PowerManager) requireContext().getSystemService(Context.POWER_SERVICE);
+            String pkg = requireContext().getPackageName();
+            if (power.isIgnoringBatteryOptimizations(pkg)) return true;
+            Toast.makeText(getContext(),
+                    "Allow unrestricted battery use, or the sync will stop whenever the phone sleeps",
+                    Toast.LENGTH_LONG).show();
+            try {
+                requestUnrestrictedBattery.launch(
+                        new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:" + pkg)));
+            }
+            catch (Exception e) {
+                // Some ROMs don't offer the direct dialog; the system-wide list is always there.
+                requestUnrestrictedBattery.launch(
+                        new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            }
+            return false;
+        }
+
+        private void startBackgroundSync() {
+            requireActivity().startService(new Intent(getActivity(), UnisonService.class));
+            requireActivity().finish();
         }
 
         void setRunEnabled(boolean enabled) {
