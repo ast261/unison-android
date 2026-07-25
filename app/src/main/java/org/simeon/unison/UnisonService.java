@@ -54,8 +54,6 @@ public class UnisonService extends Service {
     Notification.Builder notifyBuilder;
     private static final int NOTIFY_ID = 1;
 
-    boolean autoRestart;
-
     boolean disconnected = false;
 
     private static final int INIT_RECONNECT_DELAY = 1000;
@@ -146,6 +144,14 @@ public class UnisonService extends Service {
         return procStatus;
     }
 
+    // Read live rather than cached at service start: the service outlives a single
+    // onStartCommand call (START_STICKY, -repeat watch), but toggling this preference
+    // never restarts it, so a cached value could never see a later flip of the switch.
+    private boolean autoRestartEnabled() {
+        return PreferenceManager.getDefaultSharedPreferences(getApplicationContext())
+                .getBoolean("auto_restart", false);
+    }
+
     public void quit() {
         if (proc != null) proc.destroy();
         reconnectTimer.cancel();
@@ -208,9 +214,6 @@ public class UnisonService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         super.onStartCommand(intent, flags, startId);
-
-        autoRestart = PreferenceManager.getDefaultSharedPreferences(
-                getApplicationContext()).getBoolean("auto_restart", false);
 
         Intent notifyIntent = new Intent(this, ControlActivity.class);
         notifyIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
@@ -324,7 +327,7 @@ public class UnisonService extends Service {
                         notifyBuilder.setSmallIcon(R.drawable.disconnected)
                                 .setContentText(getStatusMsg("Disconnected"));
                         disconnected = true;
-                        if (autoRestart) {
+                        if (autoRestartEnabled()) {
                             reconnectTimer = new Timer();
                             reconnectTimer.schedule(new TimerTask() {
                                 @Override
@@ -375,7 +378,7 @@ public class UnisonService extends Service {
     public class NetworkReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (autoRestart && disconnected && Util.networkConnected(getApplicationContext())) {
+            if (autoRestartEnabled() && disconnected && Util.networkConnected(getApplicationContext())) {
                 reconnectTimer.cancel();
                 reconnectTimer = new Timer();
                 reconnectTimer.schedule(new TimerTask() {
